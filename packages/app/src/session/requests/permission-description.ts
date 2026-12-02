@@ -74,10 +74,33 @@ const consequences: Partial<Record<Category, string>> = {
   network: "permission.consequence.network",
 }
 
+/**
+ * How much attention a request deserves, in three bands. The dock tints its header by this, so the band is
+ * the first thing read at a glance and the sentence underneath is the detail.
+ */
+export type PermissionRisk = "low" | "medium" | "high"
+
 export type PermissionDescription = {
   summary: string
   consequence?: string
+  risk: PermissionRisk
   target?: { agent: string; reason: string }
+}
+
+// Low is local, reversible and touches nothing outside the project. Medium writes, changes, or leaves the
+// machine. High is hard to undo or widens the agent's power: it deletes, publishes, deploys, rewrites history,
+// escalates privilege, or reads a secret.
+const shellRisk: Record<Category, PermissionRisk> = {
+  privileged: "high",
+  secrets: "high",
+  destructive: "high",
+  push: "high",
+  deploy: "high",
+  history: "high",
+  github: "medium",
+  install: "medium",
+  network: "medium",
+  default: "medium",
 }
 
 export function describePermission(
@@ -89,6 +112,7 @@ export function describePermission(
     return {
       summary: summaries[category],
       consequence: consequences[category],
+      risk: shellRisk[category],
       target: route(agent, request.action),
     }
   }
@@ -97,6 +121,7 @@ export function describePermission(
     return {
       summary: "permission.summary.execute",
       consequence: "permission.consequence.execute",
+      risk: "medium",
     }
   }
 
@@ -105,6 +130,7 @@ export function describePermission(
     return {
       summary: secret ? "permission.summary.readSecret" : "permission.summary.read",
       consequence: secret ? "permission.consequence.secret" : undefined,
+      risk: secret ? "high" : "low",
     }
   }
 
@@ -113,6 +139,7 @@ export function describePermission(
     return {
       summary: secret ? "permission.summary.editSecret" : "permission.summary.edit",
       consequence: secret ? "permission.consequence.secret" : undefined,
+      risk: secret ? "high" : "medium",
       target: route(agent, request.action),
     }
   }
@@ -121,6 +148,7 @@ export function describePermission(
     return {
       summary: "permission.summary.webfetch",
       consequence: "permission.consequence.network",
+      risk: "medium",
       target: route(agent, request.action),
     }
   }
@@ -128,6 +156,7 @@ export function describePermission(
     return {
       summary: "permission.summary.websearch",
       consequence: "permission.consequence.network",
+      risk: "medium",
       target: route(agent, request.action),
     }
   }
@@ -135,14 +164,17 @@ export function describePermission(
     return {
       summary: "permission.summary.external",
       consequence: "permission.consequence.external",
+      risk: "medium",
     }
   }
-  if (request.action === "subagent" || request.action === "task") return { summary: "permission.summary.subagent" }
-  if (request.action === "question") return { summary: "permission.summary.question" }
-  if (request.action === "skill") return { summary: "permission.summary.skill" }
-  if (request.action === "glob" || request.action === "grep") return { summary: "permission.summary.search" }
+  if (request.action === "subagent" || request.action === "task")
+    return { summary: "permission.summary.subagent", risk: "low" }
+  if (request.action === "question") return { summary: "permission.summary.question", risk: "low" }
+  if (request.action === "skill") return { summary: "permission.summary.skill", risk: "low" }
+  if (request.action === "glob" || request.action === "grep")
+    return { summary: "permission.summary.search", risk: "low" }
 
-  return { summary: "permission.summary.default" }
+  return { summary: "permission.summary.default", risk: "medium" }
 }
 
 export function categorize(resources: readonly string[]): Category {

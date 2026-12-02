@@ -59,6 +59,7 @@ describe("permission description", () => {
     expect(describePermission(command(["git status"]), "build")).toEqual({
       summary: "permission.summary.shell.default",
       consequence: undefined,
+      risk: "medium",
       target: undefined,
     })
     expect(describePermission(command(["rm -rf build"]), "build")).toMatchObject({
@@ -71,6 +72,7 @@ describe("permission description", () => {
     expect(describePermission({ action: "execute", resources: [] }, "build")).toEqual({
       summary: "permission.summary.execute",
       consequence: "permission.consequence.execute",
+      risk: "medium",
     })
   })
 
@@ -82,7 +84,29 @@ describe("permission description", () => {
     expect(describePermission({ action: "read", resources: [".env.example"] }, "build")).toEqual({
       summary: "permission.summary.read",
       consequence: undefined,
+      risk: "low",
     })
+  })
+
+  test("bands the request by how hard it is to undo", () => {
+    // Low is a read of an ordinary file; medium writes, leaves the project, or is a command the categoriser
+    // does not recognise; high is hard to undo or widens the agent's power.
+    expect(describePermission({ action: "read", resources: ["src/index.ts"] }, "build").risk).toBe("low")
+    expect(describePermission({ action: "grep", resources: [] }, "build").risk).toBe("low")
+    expect(describePermission({ action: "edit", resources: ["src/index.ts"] }, "build").risk).toBe("medium")
+    expect(describePermission({ action: "external_directory", resources: ["/elsewhere/*"] }, "build").risk).toBe(
+      "medium",
+    )
+    expect(describePermission({ action: "webfetch", resources: ["https://example.com"] }, "build").risk).toBe("medium")
+    expect(describePermission(command(["git push origin dev"]), "build").risk).toBe("high")
+    expect(describePermission(command(["rm -rf build"]), "build").risk).toBe("high")
+    expect(describePermission(command(["sudo apt-get install curl"]), "build").risk).toBe("high")
+    expect(describePermission(command(["git reset --hard"]), "build").risk).toBe("high")
+    expect(describePermission({ action: "read", resources: [".env"] }, "build").risk).toBe("high")
+    expect(describePermission({ action: "edit", resources: [".env"] }, "build").risk).toBe("high")
+    // A shell command that asked is never assumed harmless: unclassified work reads as medium until the
+    // category says otherwise.
+    expect(describePermission(command(["git status"]), "build").risk).toBe("medium")
   })
 
   test("routes work to the agent that owns it", () => {

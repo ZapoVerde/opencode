@@ -1645,6 +1645,48 @@
     }
   }
 
+  /* The risk band: a tinted rail on the header and a coloured label. Colour reinforces, it never carries the
+     meaning alone -- the label spells the band out. Bands are set here and read by the pill, so the two agree. */
+  [data-slot="permission-row"][data-variant="header"][data-risk] {
+    --permission-risk-fg: var(--v2-state-fg-warning);
+    --permission-risk-bg: var(--v2-state-bg-warning);
+    --permission-risk-border: var(--v2-state-border-warning);
+
+    padding-inline-start: 10px;
+    border-inline-start: 3px solid var(--permission-risk-border);
+    border-radius: 4px;
+
+    &[data-risk="low"] {
+      --permission-risk-fg: var(--v2-state-fg-success);
+      --permission-risk-bg: var(--v2-state-bg-success);
+      --permission-risk-border: var(--v2-state-border-success);
+    }
+
+    &[data-risk="high"] {
+      --permission-risk-fg: var(--v2-state-fg-danger);
+      --permission-risk-bg: var(--v2-state-bg-danger);
+      --permission-risk-border: var(--v2-state-border-danger);
+    }
+
+    [data-slot="permission-icon"] [data-slot="icon-svg"] {
+      color: var(--permission-risk-fg, var(--icon-warning-base));
+    }
+  }
+
+  [data-slot="permission-risk"] {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background-color: var(--permission-risk-bg, var(--v2-state-bg-warning));
+    color: var(--permission-risk-fg, var(--v2-state-fg-warning));
+    font-size: 11px;
+    font-weight: var(--font-weight-medium);
+    line-height: var(--line-height-compact);
+    white-space: nowrap;
+  }
+
   /* Names what the session grant in the header would cover, where the decision is explained. */
   [data-slot="permission-scope-note"] {
     font-size: 12px;
