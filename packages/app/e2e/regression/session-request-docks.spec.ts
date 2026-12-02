@@ -229,6 +229,12 @@ test("shows a pending permission dock", async ({ page }) => {
   await expect(permission.getByText("git diff")).toBeVisible()
   await expect(patterns.locator("code")).toHaveCount(3)
   await expect(permission.locator('[data-slot="permission-actions"] button')).toHaveCount(3)
+  // A push is hard to undo, so the header is banded red and says so in words.
+  await expect(permission.locator('[data-slot="permission-risk"]')).toHaveText("High risk")
+  await expect(permission.locator('[data-slot="permission-row"][data-variant="header"]')).toHaveAttribute(
+    "data-risk",
+    "high",
+  )
   await expect(page.locator('[data-component="composer"]')).toHaveCount(0)
 
   // A long command must not push the decisions past the visible area, so they stay above the scrollable list.

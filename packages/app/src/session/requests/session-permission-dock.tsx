@@ -92,7 +92,7 @@ export function SessionPermissionDock(props: {
       ref={(element) => (root = element)}
       header={
         <>
-          <div data-slot="permission-row" data-variant="header">
+          <div data-slot="permission-row" data-variant="header" data-risk={description().risk}>
             <span data-slot="permission-icon">
               <Icon name="warning" size="normal" />
             </span>
@@ -101,6 +101,9 @@ export function SessionPermissionDock(props: {
                 ? language.t("permission.title.outside", { agent: props.agent.name })
                 : language.t("notification.permission.title")}
             </div>
+            <span data-slot="permission-risk" data-risk={description().risk}>
+              {language.t(`permission.risk.${description().risk}`)}
+            </span>
           </div>
           <div data-slot="permission-actions">
             <Button variant="ghost" size="normal" onClick={() => props.onDecide("reject")} disabled={props.responding}>
