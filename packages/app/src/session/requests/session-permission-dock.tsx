@@ -135,6 +135,21 @@ export function SessionPermissionDock(props: {
             <Button variant="ghost" size="normal" onClick={() => props.onDecide("reject")} disabled={props.responding}>
               {language.t("ui.permission.deny")}
             </Button>
+            {/* The session grant sits beside Allow once, because it is the other answer to the same question.
+                It used to live under the details, where it was easy to miss. */}
+            <Show when={props.request.scope}>
+              {(scope) => (
+                <Button
+                  data-slot="permission-grant"
+                  variant="neutral"
+                  size="normal"
+                  onClick={() => props.onDecide("session")}
+                  disabled={props.responding}
+                >
+                  {language.t("permission.allowScope", { scope: scope().label })}
+                </Button>
+              )}
+            </Show>
             <Button variant="submit" size="normal" onClick={() => props.onDecide("once")} disabled={props.responding}>
               {language.t("ui.permission.allowOnce")}
             </Button>
@@ -186,15 +201,9 @@ export function SessionPermissionDock(props: {
           </Show>
           <Show when={props.request.scope}>
             {(scope) => (
-              <Button
-                variant="neutral"
-                size="normal"
-                class="w-full"
-                onClick={() => props.onDecide("session")}
-                disabled={props.responding}
-              >
-                {language.t("permission.allowScope", { scope: scope().label })}
-              </Button>
+              <div data-slot="permission-scope-note">
+                {language.t("permission.scope.note", { scope: scope().label })}
+              </div>
             )}
           </Show>
         </div>
