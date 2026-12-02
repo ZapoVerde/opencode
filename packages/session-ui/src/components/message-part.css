@@ -1357,13 +1357,46 @@
     align-items: center;
     justify-content: flex-end;
     gap: 8px;
-    flex: 0 0 auto;
+    /* Shrinkable: with three decisions the group is wider than a phone, and a group that cannot shrink overflows
+       the dock instead of wrapping. The buttons keep their labels; the group wraps them onto more lines. */
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
     margin-inline-start: auto;
 
     [data-component="button-v2"] {
       padding-left: 12px;
       padding-right: 12px;
     }
+  }
+
+  @media (width <= 767px) {
+    /* On a phone the long session-grant label would otherwise push Allow once off the edge. The two one-call
+       decisions keep the first line, and the wider commitment — the session grant — takes its own line below,
+       in full, rather than being truncated to fit beside them. */
+    [data-slot="permission-actions"] {
+      flex: 1 1 100%;
+      justify-content: flex-start;
+      margin-inline-start: 0;
+    }
+
+    [data-slot="permission-actions"] > [data-slot="permission-grant"] {
+      order: 1;
+      flex: 1 1 100%;
+      justify-content: center;
+      white-space: normal;
+      height: auto;
+      min-height: 28px;
+      padding-block: 4px;
+      text-align: center;
+    }
+  }
+
+  /* Names what the session grant in the header would cover, where the decision is explained. */
+  [data-slot="permission-scope-note"] {
+    font-size: 12px;
+    line-height: var(--line-height-compact);
+    color: var(--v2-text-text-faint);
   }
 
   [data-slot="permission-row"] {

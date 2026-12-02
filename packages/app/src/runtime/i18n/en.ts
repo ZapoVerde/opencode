@@ -544,6 +544,7 @@ export const dict = {
   "notification.permission.title": "Permission required",
   "permission.title.outside": "{{agent}} wants to do something outside its normal work",
   "permission.allowScope": "Allow {{scope}} for this agent",
+  "permission.scope.note": "The session grant for this request covers {{scope}}.",
   "permission.remit": "Normal work: {{remit}}",
   "permission.details": "Details",
   "permission.reviewer": "Reviewer",

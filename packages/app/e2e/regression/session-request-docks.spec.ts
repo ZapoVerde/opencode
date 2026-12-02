@@ -218,12 +218,17 @@ test("shows a pending permission dock", async ({ page }) => {
   await expect(permission.getByText("Reviewer")).toBeVisible()
   await expect(permission.getByText(/Scope: Pushes to origin/)).toBeVisible()
   await expect(permission.getByText(/Normal work:/)).toBeVisible()
-  await expect(permission.getByRole("button", { name: "Allow pushes to origin for this agent" })).toBeVisible()
+  // The session grant is an answer to the same question as Allow once, so it sits beside it in the header
+  // rather than under the details where it was easy to miss.
+  const actions = permission.locator('[data-slot="permission-actions"]')
+  await expect(actions.getByRole("button", { name: "Allow pushes to origin for this agent" })).toBeVisible()
+  await expect(actions.getByRole("button", { name: "Allow once", exact: true })).toBeVisible()
+  await expect(actions.getByRole("button", { name: "Deny", exact: true })).toBeVisible()
   await expect(permission.getByText("Details")).toBeVisible()
   await expect(permission.getByText("git status")).toBeVisible()
   await expect(permission.getByText("git diff")).toBeVisible()
   await expect(patterns.locator("code")).toHaveCount(3)
-  await expect(permission.locator('[data-slot="permission-actions"] button')).toHaveCount(2)
+  await expect(permission.locator('[data-slot="permission-actions"] button')).toHaveCount(3)
   await expect(page.locator('[data-component="composer"]')).toHaveCount(0)
 
   // A long command must not push the decisions past the visible area, so they stay above the scrollable list.
