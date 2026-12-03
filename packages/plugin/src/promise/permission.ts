@@ -28,5 +28,5 @@ export type PermissionDomain = Pick<PermissionApi, "list" | "get" | "reply"> & {
    * a `Tool.Error` carrying the reason. A plain rejection rejects with an error that ends the current
    * step; rethrow it rather than returning it as tool output.
    */
-  readonly assert: (input: typeof AssertInput.Encoded) => Promise<void>
+  readonly assert: (input: typeof AssertInput.Encoded) => Promise<Permission.Result>
 }

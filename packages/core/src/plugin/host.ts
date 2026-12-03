@@ -464,7 +464,8 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
             permission.reply({ requestID: input.requestID, reply: input.decision, message: input.message }),
           ),
         ),
-      // Plain rejections stay defects, as for built-in tools, so they end the step.
+      // Plain rejections stay defects, as for built-in tools, so they end the step. The result
+      // carries the reply and, for a session approval, the scope that was granted.
       assert: (input) =>
         permission.assert(input).pipe(
           Effect.catchTags({

@@ -34,6 +34,9 @@ export type Request = typeof Request.Type
 export const Reply = Permission.Reply
 export type Reply = typeof Reply.Type
 
+export const Result = Permission.Result
+export type Result = typeof Result.Type
+
 export { scope }
 
 export interface AssertInput extends Omit<Request, "id" | "message" | "scope"> {
@@ -143,7 +146,13 @@ export function merge(...rulesets: Permission.Ruleset[]): Permission.Ruleset {
 export interface Interface {
   readonly close: Effect.Effect<void>
   readonly ask: (input: AssertInput) => Effect.Effect<AskResult, SessionErrors.NotFoundError>
-  readonly assert: (input: AssertInput) => Effect.Effect<void, Error | SessionErrors.NotFoundError>
+  /**
+   * Evaluates the rules and, when approval is required, waits for the reply. Resolves with what the
+   * person chose: `once` is this action only; `session` carries the engine-selected scope that is
+   * now granted for the agent session. A caller that keeps its own authority uses that difference to
+   * decide whether to mint a grant of its own.
+   */
+  readonly assert: (input: AssertInput) => Effect.Effect<Permission.Result, Error | SessionErrors.NotFoundError>
   /** Fails only when the rules deny the request; never asks the user. */
   readonly assertNotDenied: (input: AssertInput) => Effect.Effect<void, BlockedError | SessionErrors.NotFoundError>
   /** True only when the rules already allow the request; never asks the user. */
@@ -164,7 +173,9 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Pe
 interface Pending {
   readonly request: Request
   readonly agent?: Agent.ID
-  readonly deferred: Deferred.Deferred<void, DeclinedError | CorrectedError>
+  /** Carries the settled decision, not just "allowed": the caller may need to tell a one-time
+   *  approval from a session scope. See `Permission.Result`. */
+  readonly deferred: Deferred.Deferred<Permission.Result, DeclinedError | CorrectedError>
 }
 
 const layer = Layer.effect(
@@ -437,7 +448,7 @@ const layer = Layer.effect(
     const create = (request: Request, agent: Agent.ID | undefined, notice: Verdict) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
-          const deferred = yield* Deferred.make<void, DeclinedError | CorrectedError>()
+          const deferred = yield* Deferred.make<Permission.Result, DeclinedError | CorrectedError>()
           const item = { request, agent, deferred }
           if (closed) {
             yield* Deferred.fail(deferred, new DeclinedError())
@@ -494,7 +505,9 @@ const layer = Layer.effect(
             }
             if (result.effect === "allow") {
               yield* logUse(input.id ?? ID.create(), input, result)
-              return
+              // Already allowed by a rule or a live grant: no scope changes hands, so this is
+              // reported as a one-time allow rather than inventing one.
+              return { reply: "once" as const }
             }
             const item = yield* create(request(input, result.message), result.agent ?? input.agent, result)
             return yield* restore(Deferred.await(item.deferred)).pipe(
@@ -593,7 +606,14 @@ const layer = Layer.effect(
               ),
             )
           }
-          yield* Deferred.succeed(existing.deferred, undefined)
+          // What the caller is told. A session reply reports the scope that is now granted, so a
+          // caller keeping its own authority can mirror it instead of guessing; everything else is
+          // reported as what it is. `scope` is read from the request row, never from the reply.
+          const settled: Permission.Result =
+            sessionResources.length && existing.request.scope
+              ? { reply: "session", scope: { ...existing.request.scope, resources: [...sessionResources] } }
+              : { reply: input.reply === "always" ? "always" : "once" }
+          yield* Deferred.succeed(existing.deferred, settled)
           pending.delete(input.requestID)
           yield* logReply(existing.request.id, input.reply)
           if (input.reply === "once") return
@@ -613,7 +633,12 @@ const layer = Layer.effect(
               requestID: item.request.id,
               reply: input.reply,
             })
-            yield* Deferred.succeed(item.deferred, undefined)
+            yield* Deferred.succeed(
+              item.deferred,
+              input.reply === "session" && item.request.scope
+                ? { reply: "session" as const, scope: { ...item.request.scope } }
+                : { reply: input.reply === "always" ? ("always" as const) : ("once" as const) },
+            )
             pending.delete(id)
             yield* logReply(item.request.id, input.reply)
           }

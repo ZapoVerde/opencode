@@ -713,6 +713,49 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("reports a session approval with the scope that was granted", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const selected = yield* waitForRequest({
+        action: "shell",
+        resources: ["git status --porcelain"],
+        save: ["git status *"],
+      })
+      yield* service.reply({ requestID: selected.request.id, reply: "session" })
+      // The caller that asked must learn that a scope was granted, not merely that it was allowed:
+      // a caller keeping its own authority mirrors this scope instead of guessing at one.
+      expect(yield* Fiber.join(selected.fiber)).toEqual({
+        reply: "session",
+        scope: { id: "git-read", label: "read-only git", resources: expect.any(Array) },
+      })
+    }),
+  )
+
+  it.effect("reports a one-time approval without a scope", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const selected = yield* waitForRequest({
+        action: "shell",
+        resources: ["git status --porcelain"],
+        save: ["git status *"],
+      })
+      yield* service.reply({ requestID: selected.request.id, reply: "once" })
+      // No scope changes hands on a one-time answer, so inventing one would let a caller mint a
+      // standing grant the person never agreed to.
+      expect(yield* Fiber.join(selected.fiber)).toEqual({ reply: "once" })
+    }),
+  )
+
+  it.effect("reports a request already allowed by a rule as one-time, with no scope", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "read", resource: "*", effect: "allow" }])
+      const service = yield* Permission.Service
+      expect(yield* service.assert(assertion())).toEqual({ reply: "once" })
+    }),
+  )
+
   it.effect("extends a session approval to the subagents that session spawns", () =>
     Effect.gen(function* () {
       yield* setup()

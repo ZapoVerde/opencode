@@ -52,6 +52,25 @@ export const Reply = Schema.Literals(["once", "session", "always", "reject"]).an
 })
 export type Reply = typeof Reply.Type
 
+/**
+ * What a settled request resolved to, reported back to the caller that asked.
+ *
+ * `assert` used to return `void`, so a tool could only learn "allowed" or "declined". That is not
+ * enough to distinguish *Allow once* from *Allow this scope for the agent*, and the difference
+ * matters to a caller that keeps its own authority: a door that answers to a remote service has to
+ * know whether the person approved one action or a scope, because only the second may become a
+ * standing grant on its side.
+ *
+ * `scope` is present exactly when `reply` is `session`, and it is the engine-selected scope that
+ * was granted — never a pattern supplied by the caller. `AssertInput` omits `scope`, so a caller
+ * cannot manufacture one; settlement reads it from the request row the engine built.
+ */
+export const Result = Schema.Struct({
+  reply: Reply,
+  scope: Scope.pipe(optional),
+}).annotate({ identifier: "Permission.Result" })
+export type Result = typeof Result.Type
+
 const Asked = ephemeral({ type: "permission.asked", schema: Request.fields })
 const Replied = ephemeral({
   type: "permission.replied",

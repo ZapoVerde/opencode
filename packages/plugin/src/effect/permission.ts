@@ -29,5 +29,5 @@ export type PermissionDomain = Pick<PermissionApi<unknown>, "list" | "get" | "re
    * waits for the reply. Succeeds when allowed. A deny rule or a rejection with feedback fails with a
    * `Tool.Error` carrying the reason; a plain rejection ends the current step.
    */
-  readonly assert: (input: AssertInput) => Effect.Effect<void, Tool.Error>
+  readonly assert: (input: AssertInput) => Effect.Effect<Permission.Result, Tool.Error>
 }
