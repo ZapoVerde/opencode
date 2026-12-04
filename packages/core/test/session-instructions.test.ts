@@ -37,7 +37,7 @@ import { Tool } from "@opencode/core/tool"
 import { tempLocationLayer } from "./fixture/location"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { testEffect } from "./lib/effect"
-import { permissionLayer } from "./lib/permission"
+import { permissionLayer, allowed } from "./lib/permission"
 import { globalProjectNode } from "./lib/project"
 import { executeTool, registerToolPlugin } from "./lib/tool"
 
@@ -60,7 +60,7 @@ const readToolNode = makeLocationNode({
   ],
 })
 
-const permission = permissionLayer({ assert: () => Effect.void })
+const permission = permissionLayer({ assert: () => Effect.succeed(allowed()) })
 const config = Config.testLayer()
 const imageLayer = AppNodeBuilder.build(Image.node, [Config.node.replace(config)])
 

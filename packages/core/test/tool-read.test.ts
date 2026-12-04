@@ -26,7 +26,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { SessionInstructions } from "@opencode/core/session/instructions"
 import { Environment } from "@opencode/core/environment/index"
 import { testEffect } from "./lib/effect"
-import { permissionLayer } from "./lib/permission"
+import { permissionLayer, allowed } from "./lib/permission"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions } from "./lib/tool"
 
 const readToolNode = makeLocationNode({
@@ -100,7 +100,7 @@ const permission = permissionLayer({
     }).pipe(
       Effect.andThen(
         allow && !input.resources.some((resource) => resource === deniedResource)
-          ? Effect.void
+          ? Effect.succeed(allowed())
           : Effect.fail(
               new Permission.BlockedError({
                 rules: [],

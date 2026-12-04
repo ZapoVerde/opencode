@@ -8,7 +8,7 @@ import { TodoTool } from "@opencode/core/tool/plugin/todo"
 import { Document, Info, type Entry } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { testEffect } from "./lib/effect"
-import { permissionLayer } from "./lib/permission"
+import { permissionLayer, allowed } from "./lib/permission"
 import { executeTool, registerToolPlugin, toolDefinitions, toolIdentity, toolNodeReplacements } from "./lib/tool"
 
 const sessionID = Session.ID.make("ses_todo_tool_test")
@@ -26,7 +26,7 @@ const setup = (experimental: ConfigExperimental.Info | undefined) =>
   Effect.gen(function* () {
     yield* registerToolPlugin(TodoTool.Plugin, { event: { subscribe: () => Stream.never } }).pipe(
       Effect.provide(Flag.testLayer([document(experimental)])),
-      Effect.provide(permissionLayer({ assert: () => Effect.void })),
+      Effect.provide(permissionLayer({ assert: () => Effect.succeed(allowed()) })),
     )
     return yield* Tool.Service
   })

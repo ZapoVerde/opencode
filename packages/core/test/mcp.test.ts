@@ -94,7 +94,7 @@ import {
 } from "./lib/tool"
 
 let assertion: Deferred.Deferred<Permission.AssertInput> | undefined
-let decision: Effect.Effect<void, Permission.Error> = Effect.void
+let decision: Effect.Effect<Permission.Result, Permission.Error> = Effect.succeed({ reply: "once" })
 let calls = 0
 let invocations: Array<Parameters<Mcp.Interface["callTool"]>[0]> = []
 
@@ -625,7 +625,7 @@ const permissions = permissionLayer({
     Effect.gen(function* () {
       if (!assertion) return yield* Effect.die("Permission test is not initialized")
       yield* Deferred.succeed(assertion, input)
-      yield* decision
+      return yield* decision
     }),
 })
 const events = Layer.mock(Bus.Service, { subscribe: () => Stream.never })
@@ -1701,7 +1701,7 @@ test("loads and reads MCP resources", async () => {
 it.live("discovers and reads MCP resources through Code Mode", () =>
   Effect.gen(function* () {
     assertion = yield* Deferred.make<Permission.AssertInput>()
-    decision = Effect.void
+    decision = Effect.succeed({ reply: "once" as const })
     const server = yield* resourceServer()
     server.state.resourcePages = {
       initial: { items: [{ name: "Readme", uri: "docs://readme" }], nextCursor: "resources-2" },
@@ -2691,7 +2691,7 @@ testEffect(Layer.empty).live("preserves plugin transforms through MCP catalog up
       Effect.provide(
         Layer.fresh(
           AppNodeBuilder.build(LayerNode.group([Tool.node, McpTool.node, Bus.node]), [
-            ...toolNodeReplacements(permissionLayer({ assert: () => Effect.void })),
+            ...toolNodeReplacements(permissionLayer({ assert: () => Effect.succeed({ reply: "once" as const }) })),
             Mcp.node.replace(
               Layer.mock(Mcp.Service, {
                 awaitStartup: () => Effect.void,
@@ -2742,7 +2742,7 @@ testEffect(Layer.empty).effect("coalesces queued MCP tool notifications after in
   }).pipe(
     Effect.provide(
       AppNodeBuilder.build(LayerNode.group([Tool.node, McpTool.node, Bus.node]), [
-        ...toolNodeReplacements(permissionLayer({ assert: () => Effect.void })),
+        ...toolNodeReplacements(permissionLayer({ assert: () => Effect.succeed({ reply: "once" as const }) })),
         Mcp.node.replace(
           Layer.mock(Mcp.Service, {
             awaitStartup: () => Effect.void,
@@ -2853,7 +2853,7 @@ it.effect("advertises MCP output schemas to Code Mode", () =>
 it.effect("forwards the invoking session through direct and Code Mode MCP tools", () =>
   Effect.gen(function* () {
     assertion = yield* Deferred.make<Permission.AssertInput>()
-    decision = Effect.void
+    decision = Effect.succeed({ reply: "once" as const })
     invocations = []
     const registry = yield* Tool.Service
     const registration = yield* McpTool.Service
@@ -2903,7 +2903,7 @@ it.effect("forwards the invoking session through direct and Code Mode MCP tools"
 it.effect("returns content-only MCP results through Code Mode", () =>
   Effect.gen(function* () {
     assertion = yield* Deferred.make<Permission.AssertInput>()
-    decision = Effect.void
+    decision = Effect.succeed({ reply: "once" as const })
     const registry = yield* Tool.Service
     const registration = yield* McpTool.Service
     yield* registration.flush
@@ -2932,7 +2932,7 @@ it.effect("returns content-only MCP results through Code Mode", () =>
 it.effect("parses JSON text results from MCP tools without an output schema", () =>
   Effect.gen(function* () {
     assertion = yield* Deferred.make<Permission.AssertInput>()
-    decision = Effect.void
+    decision = Effect.succeed({ reply: "once" as const })
     const registry = yield* Tool.Service
     const registration = yield* McpTool.Service
     yield* registration.flush
@@ -2980,7 +2980,7 @@ it.effect("advertises MCP tools directly when Code Mode is disabled for the serv
 it.effect("fails the call when MCP reports isError", () =>
   Effect.gen(function* () {
     assertion = yield* Deferred.make<Permission.AssertInput>()
-    decision = Effect.void
+    decision = Effect.succeed({ reply: "once" as const })
     const registry = yield* Tool.Service
     const registration = yield* McpTool.Service
     yield* registration.flush
@@ -2999,7 +2999,7 @@ it.effect("fails the call when MCP reports isError", () =>
 it.effect("preserves MCP text and media content for the model", () =>
   Effect.gen(function* () {
     assertion = yield* Deferred.make<Permission.AssertInput>()
-    decision = Effect.void
+    decision = Effect.succeed({ reply: "once" as const })
     const registry = yield* Tool.Service
     const registration = yield* McpTool.Service
     yield* registration.flush
@@ -3021,7 +3021,7 @@ it.effect("preserves MCP text and media content for the model", () =>
 it.effect("decodes text blobs and saves other MCP blobs instead of attaching them", () =>
   Effect.gen(function* () {
     assertion = yield* Deferred.make<Permission.AssertInput>()
-    decision = Effect.void
+    decision = Effect.succeed({ reply: "once" as const })
     const registry = yield* Tool.Service
     const registration = yield* McpTool.Service
     yield* registration.flush
@@ -3047,7 +3047,7 @@ it.effect("waits for permission before calling an MCP tool", () =>
   Effect.gen(function* () {
     calls = 0
     assertion = yield* Deferred.make<Permission.AssertInput>()
-    const permission = yield* Deferred.make<void>()
+    const permission = yield* Deferred.make<Permission.Result>()
     decision = Deferred.await(permission)
     const registry = yield* Tool.Service
     const registration = yield* McpTool.Service
@@ -3082,7 +3082,7 @@ it.effect("waits for permission before calling an MCP tool", () =>
     })
     expect(calls).toBe(0)
 
-    yield* Deferred.succeed(permission, undefined)
+    yield* Deferred.succeed(permission, { reply: "once" })
     yield* Fiber.join(fiber)
     expect(calls).toBe(1)
   }),

@@ -10,3 +10,16 @@ export const permissionService = (overrides: Partial<Permission.Interface> = {})
       return yield* Permission.Service
     }).pipe(Effect.provide(permissionLayer(overrides))),
   )
+
+/**
+ * A settled decision for a test stub. `assert` resolves with the reply the person gave, so a fake
+ * has to pick one; defaulting to `once` keeps the existing "it was allowed" expectation and makes
+ * a test that cares about a granted scope say so explicitly with `session(...)`.
+ */
+export const allowed = (reply: Permission.Result["reply"] = "once"): Permission.Result => ({ reply })
+
+/** A settled decision that carries the scope a `session` reply grants. */
+export const session = (scope: NonNullable<Permission.Result["scope"]>): Permission.Result => ({
+  reply: "session",
+  scope,
+})

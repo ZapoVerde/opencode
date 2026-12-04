@@ -8,7 +8,7 @@ import { Session } from "@opencode/core/session"
 import { Tool } from "@opencode/core/tool"
 import { QuestionTool } from "@opencode/core/tool/plugin/question"
 import { testEffect } from "./lib/effect"
-import { permissionLayer } from "./lib/permission"
+import { permissionLayer, allowed } from "./lib/permission"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolNodeReplacements } from "./lib/tool"
 
@@ -39,7 +39,7 @@ const permission = permissionLayer({
                 resources: input.resources,
               }),
             )
-          : Effect.void,
+          : Effect.succeed(allowed()),
       ),
     ),
 })

@@ -21,7 +21,7 @@ import { Tool } from "@opencode/core/tool"
 import { location } from "./fixture/location"
 import { tmpdir, tmpdirScoped, withTempDir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
-import { permissionLayer } from "./lib/permission"
+import { permissionLayer, allowed } from "./lib/permission"
 import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
 
 const sessionID = Session.ID.make("ses_search_tool_test")
@@ -60,7 +60,7 @@ const withTools = <A, E, R>(
             assert: (input) =>
               Effect.sync(() => {
                 assertions?.push(input)
-              }),
+              }).pipe(Effect.as(allowed())),
           }),
         ),
       ]),

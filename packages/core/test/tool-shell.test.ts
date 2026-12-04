@@ -52,7 +52,7 @@ import { tmpdir, tmpdirScoped, withTempDir } from "./fixture/tmpdir"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
-import { permissionLayer } from "./lib/permission"
+import { permissionLayer, allowed } from "./lib/permission"
 import { Expected } from "./lib/session-message"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions } from "./lib/tool"
 
@@ -75,7 +75,7 @@ const permission = permissionLayer({
                 resources: input.resources,
               }),
             )
-          : Effect.void,
+          : Effect.succeed(allowed()),
       ),
     ),
 })

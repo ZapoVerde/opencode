@@ -15,7 +15,7 @@ import { Tool } from "@opencode/core/tool"
 import { WebSearchTool } from "@opencode/core/tool/plugin/websearch"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { testEffect } from "./lib/effect"
-import { permissionLayer } from "./lib/permission"
+import { permissionLayer, allowed } from "./lib/permission"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolNodeReplacements } from "./lib/tool"
 import { webSearchHost } from "./plugin/host"
 import { TestWebSearch } from "./lib/websearch"
@@ -79,7 +79,7 @@ const setup = Effect.gen(function* () {
             Effect.sync(() => {
               fixture.events.push("permission")
               fixture.assertions.push(input)
-            }),
+            }).pipe(Effect.as(allowed())),
         }),
       ),
       WebSearch.node.replace(Layer.succeed(WebSearch.Service, websearch)),

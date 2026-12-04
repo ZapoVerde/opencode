@@ -12,7 +12,7 @@ import { AutomationTools } from "@opencode/core/tool/plugin/automation"
 import { Document, Info } from "@opencode/schema/config"
 import type { CommandDefinition } from "@opencode/plugin/effect/command"
 import { testEffect } from "./lib/effect"
-import { permissionLayer } from "./lib/permission"
+import { permissionLayer, allowed } from "./lib/permission"
 import { codeModeListings, executeTool, registerToolPlugin, toolIdentity, toolNodeReplacements } from "./lib/tool"
 
 const sessionID = Session.ID.make("ses_automation_tool_test")
@@ -111,7 +111,7 @@ const setup = (automationsEnabled?: boolean) =>
       ),
       Effect.provide(Layer.succeed(Automation.Service, automations.service)),
       Effect.provide(sessions),
-      Effect.provide(permissionLayer({ assert: () => Effect.void })),
+      Effect.provide(permissionLayer({ assert: () => Effect.succeed(allowed()) })),
     )
     return { registry: yield* Tool.Service, ...automations, commands, prompts }
   })

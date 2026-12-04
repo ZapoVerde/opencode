@@ -10,7 +10,7 @@ import { Effect, Layer } from "effect"
 import { hostEnvironmentLayer } from "./fixture/environment"
 import { eventProducer } from "./fixture/event-server"
 import { testEffect } from "./lib/effect"
-import { permissionLayer } from "./lib/permission"
+import { permissionLayer, allowed } from "./lib/permission"
 import { registerToolPlugin, toolIdentity, toolNodeReplacements } from "./lib/tool"
 
 const it = testEffect(AppNodeBuilder.build(Tool.node, toolNodeReplacements()))
@@ -34,7 +34,7 @@ const setup = Effect.fnUntraced(function* () {
   }).pipe(Effect.provide(hostEnvironmentLayer))
   const asserts: Permission.AssertInput[] = []
   yield* registerToolPlugin(McpEventTools.Plugin, {}).pipe(
-    Effect.provide(permissionLayer({ assert: (input) => Effect.sync(() => void asserts.push(input)) })),
+    Effect.provide(permissionLayer({ assert: (input) => Effect.sync(() => void asserts.push(input)).pipe(Effect.as(allowed())) })),
     Effect.provide(
       Layer.mock(Mcp.Service, {
         events: (server) => Effect.succeed(server === "jobs" ? connection.events : undefined),

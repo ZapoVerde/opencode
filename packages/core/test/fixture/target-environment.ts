@@ -10,6 +10,8 @@ import { permissionLayer } from "../lib/permission"
 import { hostEnvironmentLayer } from "./environment"
 import { location } from "./location"
 
+const oneTime = { reply: "once" as const }
+
 /** What a paired machine's environment says about itself. */
 export const machineFacts = { path: posix, shell: "sh" }
 
@@ -28,7 +30,7 @@ export const elsewhere = (
     Environment.node.replace(hostEnvironmentLayer),
     Permission.node.replace(
       permissionLayer({
-        assert: (input) => Effect.sync(() => void assertions.push(input)),
+        assert: (input) => Effect.sync(() => void assertions.push(input)).pipe(Effect.as(oneTime)),
         assertNotDenied: (input) => Effect.sync(() => void checked.push(input)),
       }),
     ),

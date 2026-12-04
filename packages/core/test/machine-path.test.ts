@@ -57,6 +57,8 @@ import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
 
+const oneTime = { reply: "once" as const }
+
 const sessionID = Session.ID.make("ses_machine_path_test")
 
 const toolPlugins = makeLocationNode({
@@ -161,7 +163,7 @@ const graph = (fixture: Fixture, realPermissions = false) =>
         : [
             Permission.node.replace(
               permissionLayer({
-                assert: (input) => Effect.sync(() => void fixture.assertions.push(input)),
+                assert: (input) => Effect.sync(() => void fixture.assertions.push(input)).pipe(Effect.as(oneTime)),
               }),
             ),
           ]),

@@ -13,7 +13,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { tempLocationLayer } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
-import { permissionLayer } from "./lib/permission"
+import { permissionLayer, allowed } from "./lib/permission"
 import { toolIdentity } from "./lib/tool"
 
 const invocation = {
@@ -38,6 +38,7 @@ function provide(requests: Permission.AssertInput[], denied?: string) {
                   permission: input.action,
                   resources: input.resources,
                 })
+              return allowed()
             }),
         }),
       ),

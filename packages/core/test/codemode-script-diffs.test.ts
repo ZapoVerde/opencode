@@ -24,7 +24,7 @@ import { hostEnvironmentLayer } from "./fixture/environment"
 import { location } from "./fixture/location"
 import { withTempDir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
-import { permissionLayer } from "./lib/permission"
+import { permissionLayer, allowed } from "./lib/permission"
 import { registerToolPlugin, toolIdentity } from "./lib/tool"
 
 // The real write, edit and patch tools, called from a script: their own results are what the script records, so this
@@ -96,7 +96,7 @@ const run = (directory: string, code: string) =>
             Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(directory) }))),
           ),
           Formatter.node.replace(Layer.mock(Formatter.Service, { file: () => Effect.succeed(false) })),
-          Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+          Permission.node.replace(permissionLayer({ assert: () => Effect.succeed(allowed()) })),
           Config.node.replace(Config.testLayer()),
         ],
       ),

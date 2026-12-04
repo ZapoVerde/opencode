@@ -16,10 +16,12 @@ import { permissionLayer } from "../lib/permission"
 import { type EnvironmentFilesTransform, hostEnvironmentLayer, transformEnvironmentFiles } from "./environment"
 import { location } from "./location"
 
+const oneTime = { reply: "once" as const }
+
 /** What a session at `directory` gives Code Mode with `full_codemode`: its Location and file services on the host. */
 export const codeModeServices = (
   directory: string,
-  permission: Partial<Permission.Interface> = { assert: () => Effect.void },
+  permission: Partial<Permission.Interface> = { assert: () => Effect.succeed(oneTime) },
   formatter: Formatter.Interface["file"] = () => Effect.succeed(false),
   files?: EnvironmentFilesTransform,
 ) =>

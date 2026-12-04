@@ -21,7 +21,7 @@ import { location } from "./fixture/location"
 import { tmpdir, withTempDir } from "./fixture/tmpdir"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { testEffect } from "./lib/effect"
-import { permissionLayer } from "./lib/permission"
+import { permissionLayer, allowed } from "./lib/permission"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions } from "./lib/tool"
 
 const patchToolNode = makeLocationNode({
@@ -67,7 +67,7 @@ const permission = permissionLayer({
                 resources: input.resources,
               }),
             )
-          : Effect.void,
+          : Effect.succeed(allowed()),
       ),
     ),
 })

@@ -29,7 +29,7 @@ const context = {
   progress: () => Effect.void,
 }
 
-const allowAll = permissionService({ assert: () => Effect.void })
+const allowAll = permissionService({ assert: () => Effect.succeed({ reply: "once" as const }) })
 
 const createCodeMode = (
   tools: ReadonlyMap<string, Info>,
@@ -218,7 +218,7 @@ describe("Bun", () => {
     assert: (input: Permission.AssertInput) =>
       input.action === action
         ? Effect.fail(new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources }))
-        : Effect.void,
+        : Effect.succeed({ reply: "once" as const }),
   })
 
   test("Bun and the bun module exist only with the experimental flag", async () => {
@@ -322,7 +322,7 @@ describe("Bun", () => {
     const file = path.join(outside.path, "far.txt")
     await Bun.write(file, "far")
     const asked: Array<Permission.AssertInput> = []
-    const record = { assert: (input: Permission.AssertInput) => Effect.sync(() => void asked.push(input)) }
+    const record = { assert: (input: Permission.AssertInput) => Effect.sync(() => void asked.push(input)).pipe(Effect.as({ reply: "once" as const })) }
     await run(
       tmp.path,
       `const notes = Bun.file("notes.txt")
@@ -598,7 +598,7 @@ describe("streaming fetch", () => {
       reader.releaseLock()
       return [res.redirected, [...first.value], end.done, res.body.locked, await res.text().catch(e => e.name)]
     `,
-        permissionService({ assert: () => Effect.void, assertNotDenied: () => Effect.void }),
+        permissionService({ assert: () => Effect.succeed({ reply: "once" as const }), assertNotDenied: () => Effect.void }),
       ),
     )
     expect(JSON.parse(result.output.output)).toEqual([true, [111, 107], true, false, "TypeError"])
@@ -628,7 +628,7 @@ describe("fetch permissions", () => {
     const result = await Effect.runPromise(
       createCodeMode(
         new Map(),
-        permissionService({ assert: (input) => Effect.sync(() => void asked.push(input)) }),
+        permissionService({ assert: (input) => Effect.sync(() => void asked.push(input)).pipe(Effect.as({ reply: "once" as const })) }),
       ).execute({ code: `return await (await fetch("${url}", { method: "POST" })).text()` }, context),
     )
 
@@ -650,7 +650,7 @@ describe("fetch permissions", () => {
   test("a redirect to a URL denied for webfetch is never requested", async () => {
     hits.length = 0
     const denied = permissionService({
-      assert: () => Effect.void,
+      assert: () => Effect.succeed({ reply: "once" as const }),
       assertNotDenied: (input) =>
         Effect.fail(new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources })),
     })
@@ -671,7 +671,7 @@ describe("fetch permissions", () => {
     const result = await Effect.runPromise(
       createCodeMode(
         new Map(),
-        permissionService({ assert: (input) => Effect.sync(() => void asked.push(input.resources)) }),
+        permissionService({ assert: (input) => Effect.sync(() => void asked.push(input.resources)).pipe(Effect.as({ reply: "once" as const })) }),
       ).execute(
         {
           code: `await fetch("${server.url.origin}/allowed#top"); try { await fetch("${server.url.protocol}//user@${server.url.host}/") } catch (e) { return e.message }`,

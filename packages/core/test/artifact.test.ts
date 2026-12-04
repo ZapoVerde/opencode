@@ -19,7 +19,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { imagePassthrough } from "./lib/image"
-import { permissionLayer } from "./lib/permission"
+import { permissionLayer, allowed } from "./lib/permission"
 import { codeModeListings, executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
 
 const toolPaths = [
@@ -57,7 +57,7 @@ const buildLayer = (artifactsEnabled: boolean, dir: string) => {
       Global.node.replace(Global.layerWith({ data: path.join(dir, ".data") })),
       Image.node.replace(imagePassthrough),
       Location.node.replace(Location.boundNode(ref)),
-      Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+      Permission.node.replace(permissionLayer({ assert: () => Effect.succeed(allowed()) })),
     ],
   )
 }

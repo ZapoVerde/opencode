@@ -21,7 +21,7 @@ import { hostEnvironmentLayer } from "./fixture/environment"
 import { tempLocationLayer } from "./fixture/location"
 import { testEffect } from "./lib/effect"
 import { imagePassthrough } from "./lib/image"
-import { permissionLayer } from "./lib/permission"
+import { permissionLayer, allowed } from "./lib/permission"
 import { executeTool, toolIdentity } from "./lib/tool"
 
 // Attached clients are never OAuth integrations.
@@ -49,7 +49,7 @@ const it = testEffect(
       }),
     ),
     Credential.node.replace(Layer.mock(Credential.Service, {})),
-    Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+    Permission.node.replace(permissionLayer({ assert: () => Effect.succeed(allowed()) })),
     Image.node.replace(imagePassthrough),
   ]),
 )

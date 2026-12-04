@@ -724,7 +724,8 @@ describe("Permission", () => {
       })
       yield* service.reply({ requestID: selected.request.id, reply: "session" })
       // The caller that asked must learn that a scope was granted, not merely that it was allowed:
-      // a caller keeping its own authority mirrors this scope instead of guessing at one.
+      // a caller keeping its own authority mirrors this scope instead of guessing at one. The scope
+      // is the engine's — `git-read` with its own resource list — never anything the caller sent.
       expect(yield* Fiber.join(selected.fiber)).toEqual({
         reply: "session",
         scope: { id: "git-read", label: "read-only git", resources: expect.any(Array) },

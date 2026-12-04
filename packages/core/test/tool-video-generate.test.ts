@@ -21,7 +21,7 @@ import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { Effect, Layer, Schedule, Stream } from "effect"
 import { advance } from "./lib/clock"
 import { testEffect } from "./lib/effect"
-import { permissionLayer } from "./lib/permission"
+import { permissionLayer, allowed } from "./lib/permission"
 import { executeTool, toolDefinitions, toolIdentity } from "./lib/tool"
 import { makePluginTestLayer } from "./plugin/fixture"
 
@@ -40,7 +40,7 @@ const it = testEffect(
   makePluginTestLayer(
     permissionLayer({
       assertNotDenied: () => Effect.void,
-      assert: (input) => Effect.sync(() => void fixture.assertions.push(input)),
+      assert: (input) => Effect.sync(() => void fixture.assertions.push(input)).pipe(Effect.as(allowed())),
     }),
     Layer.succeed(
       Generate.Service,

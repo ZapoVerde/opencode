@@ -20,7 +20,7 @@ import { Effect } from "effect"
 import { initRepo } from "./fixture/git"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
-import { permissionLayer } from "./lib/permission"
+import { permissionLayer, allowed } from "./lib/permission"
 import { executeTool, toolIdentity } from "./lib/tool"
 import { makePluginTestLayer, PluginTestLayer } from "./plugin/fixture"
 
@@ -164,7 +164,7 @@ const worktreeIt = testEffect(
           Effect.andThen(
             approvals.rejectEdit && input.action === "edit"
               ? Effect.fail(new Permission.CorrectedError({ feedback: "Keep this worktree" }))
-              : Effect.void,
+              : Effect.succeed(allowed()),
           ),
         ),
     }),

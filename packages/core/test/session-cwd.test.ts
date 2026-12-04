@@ -58,6 +58,8 @@ import { testEffect } from "./lib/effect"
 import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
 import { withTempDir } from "./fixture/tmpdir"
 
+const oneTime = { reply: "once" as const }
+
 // Durable state: create, set, inherit and reload, with no filesystem or machine behind it.
 const state = testEffect(
   AppNodeBuilder.build(
@@ -243,7 +245,7 @@ const graph = (fixture: Fixture, realPermissions = false) =>
         : [
             Permission.node.replace(
               permissionLayer({
-                assert: (input) => Effect.sync(() => void fixture.assertions.push(input)),
+                assert: (input) => Effect.sync(() => void fixture.assertions.push(input)).pipe(Effect.as(oneTime)),
               }),
             ),
           ]),

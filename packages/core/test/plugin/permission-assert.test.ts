@@ -24,7 +24,7 @@ const permission = Layer.succeed(
         return Effect.fail(new Permission.BlockedError({ rules: [], permission: "blocked", resources: ["*"] }))
       if (input.action === "corrected") return Effect.fail(new Permission.CorrectedError({ feedback: "Use staging" }))
       if (input.action === "declined") return Effect.die(new Permission.DeclinedError())
-      return Effect.void
+      return Effect.succeed({ reply: "once" as const })
     },
     assertNotDenied: () => Effect.void,
     allows: () => Effect.succeed(false),

@@ -13,7 +13,7 @@ import { Tool } from "@opencode/core/tool"
 import { WebFetchTool } from "@opencode/core/tool/plugin/webfetch"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { testEffect } from "./lib/effect"
-import { permissionLayer } from "./lib/permission"
+import { permissionLayer, allowed } from "./lib/permission"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolNodeReplacements } from "./lib/tool"
 
 const webFetchToolNode = makeLocationNode({
@@ -42,7 +42,7 @@ const http = Layer.succeed(
   ),
 )
 const permission = permissionLayer({
-  assert: (input) => Effect.sync(() => assertions.push(input)),
+  assert: (input) => Effect.sync(() => assertions.push(input)).pipe(Effect.as(allowed())),
   assertNotDenied: (input) =>
     Effect.sync(() => checks.push(input)).pipe(
       Effect.andThen(
