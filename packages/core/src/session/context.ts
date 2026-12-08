@@ -5,8 +5,10 @@ import { Permission } from "../permission.js"
 import { Context, Effect, Layer } from "effect"
 import { Agent } from "../agent.js"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
+import { CodeModeAgents } from "../codemode/agents.js"
 import { CodeModeApi } from "../codemode/api.js"
 import { CodeModeInstructions } from "../codemode/instructions.js"
+import { CodeModeRepl } from "../codemode/repl.js"
 import { CodeModeTool } from "../codemode/tool.js"
 import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
@@ -17,10 +19,11 @@ import { Flag } from "../flag.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { InstructionDiscovery } from "../instruction-discovery.js"
 import { Instructions } from "../instructions/index.js"
+import { AgentInstructions } from "../instructions/agent.js"
 import { InstructionBuiltIns } from "../instructions/builtins.js"
 import { Location } from "../location.js"
 import { MachineInstructions } from "../machine/instructions.js"
-import { Machines } from "../machine/machines.js"
+import { Environments } from "../environments.js"
 import { McpInstructions } from "../mcp/instructions.js"
 import { McpTool } from "../tool/mcp.js"
 import { ReferenceInstructions } from "../reference/instructions.js"
@@ -38,12 +41,14 @@ import { SessionModelRequest } from "./model-request.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
+import { ThinkingSignature } from "./thinking-signature.js"
 
 export interface Selection {
   readonly session: SessionSchema.Info
   readonly agent: Agent.Selection & { readonly info: Agent.Info }
   readonly instructions: Instructions.List
   readonly tools: Tool.Snapshot
+  readonly replModeKey?: string
 }
 
 export interface Loaded {
@@ -110,12 +115,14 @@ const layer = Layer.effect(
     const registry = yield* Tool.Service
     const services = yield* CodeModeTool.services
     const api = yield* CodeModeApi.Service
+    const agentRunner = yield* CodeModeAgents.Service
     const websearch = yield* WebSearch.Service
+    const signatures = yield* ThinkingSignature.Service
 
     const resolveModel = (
       session: SessionSchema.Info,
       request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
-    ) => models.resolve(session, model.available, request)
+    ) => models.resolve(session, model.available, request).pipe(Effect.map(signatures.apply))
 
     const selectTitle = Effect.fn("SessionContext.selectTitle")(function* (session: SessionSchema.Info) {
       const agent = yield* agents.get(Agent.ID.make("title"))
@@ -164,29 +171,41 @@ const layer = Layer.effect(
       const agent = yield* agents.select(session.agent)
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
-      const permissions = Permission.merge(agent.info.permissions, session.permissions ?? [])
-      const [selected, hasWebSearch, fullCodeMode, opencodeApi] = yield* Effect.all(
-        [
-          models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
-          websearch.available(),
-          flags.enabled("full_codemode"),
-          flags.enabled("opencode_api"),
-        ],
-        { concurrency: "unbounded" },
-      )
+      const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
+      const [selected, hasWebSearch, fullCodeMode, replFlag, opencodeApi, agentsFlag, agentsImplementation] =
+        yield* Effect.all(
+          [
+            models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
+            websearch.available(),
+            flags.enabled("full_codemode"),
+            flags.enabled("codemode_repl"),
+            flags.enabled("opencode_api"),
+            flags.enabled("codemode_agents"),
+            agentRunner.current,
+          ],
+          { concurrency: "unbounded" },
+        )
+      // The flag alone isn't enough: the plugin that runs agent() and llm() registers only if it was on at startup.
+      const codeModeAgents = agentsFlag && agentsImplementation !== undefined
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
-      const tools = yield* registry.snapshot(permissions, {
+      const full = fullCodeMode && Tool.codeModeAvailable(policy)
+      const mode = {
+        full,
+        agents: codeModeAgents,
+        ...(full && replFlag ? { repl: true, ...(session.parentID !== undefined ? { subagent: true } : {}) } : {}),
+      }
+      const tools = yield* registry.snapshot(policy, {
+        mode,
         services,
-        api: Context.make(CodeModeApi.Service, opencodeApi ? api : CodeModeApi.disabled).pipe(
-          Context.add(Location.Service, location),
-        ),
+        // `opencode://` reaches this server's own API, which a confined workspace environment must not.
+        api: Context.make(
+          CodeModeApi.Service,
+          environment.id === Environment.localID ? (opencodeApi ? api : CodeModeApi.disabled) : CodeModeApi.unavailable,
+        ).pipe(Context.add(Location.Service, location)),
+        agents: agentRunner,
         // An agent that can't run `execute` (such as explore) keeps every tool direct, so give it the flag-off policy.
-        tools: modelTools({
-          model: policyModel,
-          websearch: hasWebSearch,
-          fullCodeMode: fullCodeMode && Tool.codeModeAvailable(permissions),
-        }),
+        tools: modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full }),
       })
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(
@@ -194,7 +213,7 @@ const layer = Layer.effect(
           builtins: builtins.load({ cwd: cwd && SessionCwd.describe(cwd, environment.id) }),
           cwd: cwdInstructions.load(cwd, session.id),
           discovery: discovery.load(),
-          skills: skillInstructions.load(permissions),
+          skills: skillInstructions.load(policy),
           references: referenceInstructions.load(),
           mcp: mcpInstructions.load(tools),
           machines: machineInstructions.load(),
@@ -210,6 +229,10 @@ const layer = Layer.effect(
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
           CodeModeInstructions.make(tools.codeModeCatalog),
+          CodeModeAgents.instructions(
+            codeModeAgents && tools.codeModeCatalog !== undefined,
+            !Permission.Policy.isActionDenied(policy, "subagent"),
+          ),
           loaded.mcp,
           loaded.references,
           loaded.skills,
@@ -218,8 +241,11 @@ const layer = Layer.effect(
           loaded.builtins,
           loaded.cwd,
           loaded.entries,
+          // Last: it changes whenever the user switches agents, so the sources above stay cached.
+          AgentInstructions.make(agent.info),
         ]),
         tools,
+        ...(mode.repl === true ? { replModeKey: CodeModeRepl.modeKey(mode.agents) } : {}),
       }
     })
 
@@ -265,6 +291,7 @@ export const node = makeLocationNode({
   layer,
   deps: [
     Agent.node,
+    CodeModeAgents.node,
     CodeModeApi.node,
     Model.node,
     Database.node,
@@ -278,7 +305,7 @@ export const node = makeLocationNode({
     InstructionEntry.node,
     Location.node,
     MachineInstructions.node,
-    Machines.node,
+    Environments.node,
     McpInstructions.node,
     McpTool.node,
     ReferenceInstructions.node,
@@ -287,6 +314,7 @@ export const node = makeLocationNode({
     SessionModelRequest.node,
     SessionStore.node,
     SkillInstructions.node,
+    ThinkingSignature.node,
     Tool.node,
     WebSearch.node,
   ],

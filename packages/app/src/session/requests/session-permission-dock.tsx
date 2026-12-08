@@ -135,7 +135,8 @@ export function SessionPermissionDock(props: {
               {language.t("ui.permission.deny")}
             </Button>
             {/* The session grant sits beside Allow once, because it is the other answer to the same question.
-                It used to live under the details, where it was easy to miss. */}
+                It used to live under the details, where it was easy to miss. A request with no safe scope is a
+                one-time decision, so the engine's permanent `always` action stays out of the dock. */}
             <Show when={props.request.scope}>
               {(scope) => (
                 <Button

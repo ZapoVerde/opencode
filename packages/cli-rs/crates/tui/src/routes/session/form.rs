@@ -226,6 +226,8 @@ impl FormPrompt {
         });
         *inner.mode.borrow_mut() =
             Some(tui.keymap.push_mode(FORM_MODE, Condition::when(bind!(tui, |tui| !tui.dialogs.is_open()))));
+        // The form takes the keys from the media viewer, which steps aside.
+        crate::media::viewer::yield_keys(tui);
         inner.install(tui);
         inner.render();
         Self(inner)
@@ -1346,6 +1348,9 @@ impl Inner {
             .shrink(0.0)
             .height(Length::Cells(lines.min(max) as f32))
             .child(&content);
+        if let Some(tui) = self.tui.upgrade() {
+            opencode_ui::scroll::apply(&review, crate::dialogs::scroll_config(&tui.settings.info()));
+        }
         *self.review.borrow_mut() = Some(review.clone());
         self.review_lines.set(lines);
         review

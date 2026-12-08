@@ -12,7 +12,7 @@ export default defineConfig({
   expect: { timeout: 20_000 },
   reporter: [["line"]],
   webServer: {
-    command: `bun run --cwd ../stories dev --port ${port} --strictPort`,
+    command: `bun run --cwd ../lab dev --port ${port} --strictPort`,
     url: baseURL,
     reuseExistingServer: true,
     timeout: 120_000,

@@ -23,9 +23,9 @@ Run a single scene with Playwright's `--grep`:
 bun run shots -- --grep "session-dark"
 ```
 
-The story command mounts a story on the shared story server in `packages/stories` and captures it. Example ID:
+The story command mounts a story on the shared story server in `packages/lab` and captures it. Example ID:
 `current-session-error-card--provider-errors`. Story ids are the story file's meta `id` (or kebab-cased `title`)
-followed by `--` and the kebab-cased export, as `packages/stories` names them.
+followed by `--` and the kebab-cased export, as `packages/lab` names them.
 
 To browse stories, run `bun run dev:stories` and open `http://127.0.0.1:6006/?id=<id>`, or use the components
 lab at `/components` in a dev build of the app.

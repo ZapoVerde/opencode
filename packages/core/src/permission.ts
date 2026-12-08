@@ -1,22 +1,31 @@
 export * as Permission from "./permission.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { Context, Deferred, Effect, Layer, Schema, Scope } from "effect"
+import { isRecord } from "@opencode/util/record"
+import path from "node:path"
+import { Context, Deferred, Effect, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Permission } from "@opencode/schema/permission"
-import { SessionEvent } from "@opencode/schema/session-event"
 import { PermissionLog } from "@opencode/util/permission-log"
 import type { Tool } from "@opencode/schema/tool"
 import { Bus } from "./bus.js"
+import { Config } from "./config.js"
+import { Environment } from "./environment/index.js"
 import { Location } from "./location.js"
+import { Machines } from "./machine/machines.js"
+import { ManagedPolicy } from "./managed-policy.js"
 import { Agent } from "./agent.js"
 import { SessionErrors } from "./session/error.js"
+import { SessionEvent } from "./session/event.js"
+import { InteractionSettlement } from "./session/interaction-settlement.js"
 import { SessionSchema } from "./session/schema.js"
 import { SessionStore } from "./session/store.js"
-import { Wildcard } from "./util/wildcard.js"
+import { PermissionPolicy } from "./permission/policy.js"
 import { PermissionSaved } from "./permission/saved.js"
 import { scope } from "./permission/scope.js"
 import { PluginHooks } from "./plugin/hooks.js"
+import { Wildcard } from "./util/wildcard.js"
 
+export * as Policy from "./permission/policy.js"
 const PermissionEffect = Permission.Effect
 export { PermissionEffect as Effect }
 export { Rule, Ruleset } from "@opencode/schema/permission"
@@ -97,46 +106,63 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Permissi
   requestID: ID,
 }) {}
 
+export class AlreadyExistsError extends Schema.TaggedError<AlreadyExistsError>()("Permission.AlreadyExistsError", {
+  requestID: ID,
+}) {
+  override get message() {
+    return `Permission request already pending: ${this.requestID}`
+  }
+}
+
 export type Error = BlockedError | CorrectedError
 
-/** Actions whose resources are file paths. */
-export const pathActions = ["external_directory", "read", "edit"] as const
+export { type EvaluateOptions, ignoresCase, pathActions } from "./permission/policy.js"
 
-/** macOS volumes ignore case by default, so `.OPENCODE/x` opens `.opencode/x`; rules for file paths must match it too. */
-export function ignoresCase(action: string) {
-  return process.platform === "darwin" && pathActions.some((item) => item === action)
+/** Path case-sensitivity options for the enclosing Location and any paired machines. */
+export const evaluateOptions = Effect.gen(function* () {
+  const environment = Option.getOrUndefined(yield* Effect.serviceOption(Environment.Service))
+  const location = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
+  const machines = Option.getOrUndefined(yield* Effect.serviceOption(Machines.Service))
+  const isServerLocation =
+    (!environment || environment.id === Environment.localID) && location?.workspaceID === undefined
+  const caseInsensitive = locationCaseInsensitive(environment, location)
+  const machineCaseInsensitive =
+    isServerLocation && machines
+      ? (machine: string) => machines.caseInsensitive(Environment.ID.make(machine))
+      : undefined
+  if (caseInsensitive === undefined && machineCaseInsensitive === undefined) return undefined
+  return {
+    ...(caseInsensitive !== undefined ? { caseInsensitive } : {}),
+    ...(machineCaseInsensitive ? { machineCaseInsensitive } : {}),
+  } satisfies PermissionPolicy.EvaluateOptions
+})
+
+function locationCaseInsensitive(environment?: Environment.Interface, location?: Location.Interface) {
+  if (environment && !environment.local) return environment.caseInsensitive ?? environment.path === path.win32
+  if (location?.workspaceID !== undefined) return false
+  return environment?.caseInsensitive
+}
+
+/**
+ * What "Allow always" saves for a web URL: its site, so approving one page doesn't allow every URL. Rules match the URL
+ * as written, so the site is kept as written, with and without a path. The site ends where URL parsing ends it,
+ * including at `\`, which parsers treat as `/`. A URL with credentials or whitespace in its site
+ * (`https://opencode.ai@evil.com` goes to evil.com) saves only itself. Rules treat `*` and `?` as wildcards, so a site
+ * with either, such as `https://*`, gets no pattern, and neither does an unusual URL with either: no "Allow always".
+ */
+export function site(url: string) {
+  const origin = /^https?:\/\/[^/\\?#@\s*]+(?=[/\\?#]|$)/i.exec(url)?.[0]
+  if (origin) return [origin, `${origin}/*`]
+  return /[*?]/.test(url) ? [] : [url]
 }
 
 export function evaluate(action: string, resource: string, ...rulesets: Permission.Ruleset[]): Permission.Rule {
-  return match(action, resource, ...rulesets) ?? { action, resource: "*", effect: "ask" }
-}
-
-// The default ruleset asks when nothing matches. Callers that report why an ask happened need to
-// tell that apart from a configured `ask` rule, so they use this and keep `undefined` as "no rule".
-function match(action: string, resource: string, ...rulesets: Permission.Ruleset[]) {
-  const ignoreCase = ignoresCase(action)
-  return rulesets
-    .flat()
-    .findLast(
-      (rule) => Wildcard.match(action, rule.action) && Wildcard.match(resource, rule.resource, ignoreCase),
-    )
-}
-
-// A configured `*` / `*` ask matches every resource and decides nothing, so it is the fallback in
-// everything but name. Reporting it as the winning rule would hide that no specific rule applied.
-function blanketAsk(rule: Permission.Rule) {
-  return rule.effect === "ask" && rule.action === "*" && rule.resource === "*"
+  return PermissionPolicy.evaluate(PermissionPolicy.fromRules(...rulesets), action, resource)
 }
 
 /** True when every resource for `action` is denied; trailing narrow denies preserve a blanket deny while any `allow` or `ask` keeps the action reachable. */
 export function isActionDenied(action: string, ...rulesets: Permission.Ruleset[]): boolean {
-  return rulesets
-    .flat()
-    .filter((rule) => Wildcard.match(action, rule.action))
-    .reduce((denied, rule) => {
-      if (rule.resource === "*") return rule.effect === "deny"
-      return rule.effect === "deny" ? denied : false
-    }, false)
+  return PermissionPolicy.isActionDenied(PermissionPolicy.fromRules(...rulesets), action)
 }
 
 export function merge(...rulesets: Permission.Ruleset[]): Permission.Ruleset {
@@ -145,7 +171,7 @@ export function merge(...rulesets: Permission.Ruleset[]): Permission.Ruleset {
 
 export interface Interface {
   readonly close: Effect.Effect<void>
-  readonly ask: (input: AssertInput) => Effect.Effect<AskResult, SessionErrors.NotFoundError>
+  readonly ask: (input: AssertInput) => Effect.Effect<AskResult, SessionErrors.NotFoundError | AlreadyExistsError>
   /**
    * Evaluates the rules and, when approval is required, waits for the reply. Resolves with what the
    * person chose: `once` is this action only; `session` carries the engine-selected scope that is
@@ -182,11 +208,13 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
+    const config = yield* Config.Service
     const location = yield* Location.Service
     const agents = yield* Agent.Service
     const sessions = yield* SessionStore.Service
     const saved = yield* PermissionSaved.Service
     const hooks = yield* PluginHooks.Service
+    const options = yield* evaluateOptions
     const pending = new Map<ID, Pending>()
     // A session approval is deliberately process-local: it is stored at the root of the agent tree and
     // covers that tree, not the project, and a restart or an agent switch on the root forgets it.
@@ -222,13 +250,15 @@ const layer = Layer.effect(
     }).pipe(Effect.uninterruptible)
     yield* Effect.addFinalizer(() => close)
 
-    const savedRules = Effect.fnUntraced(function* () {
-      return (yield* saved.list({ projectID: location.project.id })).map(
-        (item): Permission.Rule => ({
-          action: item.action,
-          resource: item.resource,
-          effect: "allow",
-        }),
+    const savedPolicy = Effect.fnUntraced(function* () {
+      return PermissionPolicy.fromRules(
+        (yield* saved.list({ projectID: location.project.id })).map(
+          (item): Permission.Rule => ({
+            action: item.action,
+            resource: item.resource,
+            effect: "allow",
+          }),
+        ),
       )
     })
 
@@ -243,7 +273,7 @@ const layer = Layer.effect(
       return {
         agent: agent?.id,
         session,
-        rules: merge(agent?.permissions ?? missingAgentPermissions, session.permissions ?? []),
+        policy: PermissionPolicy.fromRules(agent?.permissions ?? missingAgentPermissions, session.permissions ?? []),
       }
     })
 
@@ -274,20 +304,17 @@ const layer = Layer.effect(
       return current?.id ?? sessionID
     })
 
-    function denied(input: Pick<Request, "action" | "resources">, rules: Permission.Ruleset) {
-      return input.resources.some((resource) => evaluate(input.action, resource, rules).effect === "deny")
-    }
+    type Layer = { readonly source: "agent" | "session" | "saved"; readonly policy: PermissionPolicy.Policy }
 
-    function relevant(input: AssertInput, rules: Permission.Ruleset) {
-      return rules.filter((rule) => Wildcard.match(input.action, rule.action))
-    }
-
-    type Layer = { readonly source: "agent" | "session" | "saved"; readonly rules: Permission.Ruleset }
-
-    // Layers are ordered by precedence, so the winning rule is the last layer that matches.
+    // Layers are ordered by precedence, so the winning rule is the last layer that matches. Every layer
+    // here is a plain ruleset, so `relevant` returns its rules in order and no synthetic fallback ask is
+    // mistaken for a configured one.
     function winner(action: string, resource: string, layers: ReadonlyArray<Layer>) {
       for (let index = layers.length - 1; index >= 0; index -= 1) {
-        const rule = match(action, resource, layers[index].rules)
+        const ignoreCase = PermissionPolicy.ignoresCase(action, resource, options)
+        const rule = PermissionPolicy.relevant(layers[index].policy, action).findLast((rule) =>
+          Wildcard.match(resource, rule.resource, ignoreCase),
+        )
         if (rule) return { rule, source: layers[index].source }
       }
       return undefined
@@ -295,7 +322,8 @@ const layer = Layer.effect(
 
     const nested: Interface["nested"] = (call, parent) =>
       Effect.acquireRelease(
-        Effect.sync(() => void parents.set(call, parent)),
+        // A call nested in a nested call shows on the row the outer one shows on.
+        Effect.sync(() => void parents.set(call, parents.get(parent) ?? parent)),
         () => Effect.sync(() => void parents.delete(call)),
       )
 
@@ -307,9 +335,11 @@ const layer = Layer.effect(
     interface Verdict {
       readonly effect: Permission.Effect
       readonly message?: string
-      readonly rules: Permission.Ruleset
+      readonly policy: PermissionPolicy.Policy
       readonly agent?: Agent.ID
       readonly session: SessionSchema.Info
+      readonly save?: readonly string[]
+      readonly required?: boolean
       readonly cause?: PermissionLog.Cause
       readonly rule?: PermissionLog.Rule
       readonly asker?: string
@@ -318,28 +348,30 @@ const layer = Layer.effect(
 
     const evaluateInput: (input: AssertInput) => Effect.Effect<Verdict, SessionErrors.NotFoundError> =
       Effect.fnUntraced(function* (input: AssertInput) {
+        const statements = ManagedPolicy.statements(yield* config.entries())
         const configuration = yield* configured(input.sessionID, input.agent)
-        const rules = configuration.rules
-        if (denied(input, rules))
-          return {
-            effect: "deny" as const,
-            message: undefined,
-            rules,
-            agent: configuration.agent,
-            session: configuration.session,
-          }
+        const base = configuration.policy
+        const notice = { agent: configuration.agent, session: configuration.session }
+        if (PermissionPolicy.evaluateAll(base, input.action, input.resources, options) === "deny")
+          return { effect: "deny" as const, policy: base, ...notice }
+        const policy = ManagedPolicy.toolPolicy(statements, input, options)
+        if (policy?.effect === "deny")
+          return { effect: "deny" as const, message: policy.message, policy: base, ...notice }
+        const saveDenied = ManagedPolicy.saveDenied(statements, input, options)
+        const grants = yield* sessionRules(configuration.session)
+        const saved = yield* savedPolicy()
+        const overridden = PermissionPolicy.override(base, grants)
+        const effective = saveDenied ? overridden : PermissionPolicy.fallback(overridden, saved)
         const layers: ReadonlyArray<Layer> = [
-          { source: "agent", rules },
-          { source: "session", rules: yield* sessionRules(configuration.session) },
-          { source: "saved", rules: yield* savedRules() },
+          { source: "agent", policy: base },
+          { source: "session", policy: PermissionPolicy.fromRules(grants) },
+          { source: "saved", policy: saved },
         ]
-        const all = layers.flatMap((layer) => layer.rules)
         const matched = input.resources.map((resource) => {
           const decided = winner(input.action, resource, layers)
           return { resource, rule: decided?.rule, source: decided?.source }
         })
-        const asking = matched.find((item) => (item.rule?.effect ?? "ask") === "ask")
-        const effect: Permission.Effect = asking ? "ask" : "allow"
+        const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources, options)
         const event = yield* hooks.trigger("permission", "evaluate", {
           sessionID: input.sessionID,
           agent: input.agent,
@@ -350,40 +382,71 @@ const layer = Layer.effect(
           effect,
         })
         // A `*` / `*` ask is the configured fallback: it matches everything and decides nothing, so it
-        // reads as the default. A request a plugin turned into an ask was allowed by the rules.
+        // reads as the default. A request nobody's rules matched asked by default, and a request a
+        // plugin turned into an ask without a configured rule asked through the plugin.
+        const asking = matched.find((item) => (item.rule?.effect ?? "ask") === "ask")
         const cause: PermissionLog.Cause =
-          effect === "ask" ? (asking?.rule && !blanketAsk(asking.rule) ? "rule" : "default") : "plugin"
+          event.effect === "ask" || policy?.effect === "ask"
+            ? asking?.rule && !blanketAsk(asking.rule)
+              ? "rule"
+              : "default"
+            : "plugin"
         // An allowed request a user grant covered is its own evidence: which rule settled it and which
         // resource needed it. Agent rules are not grants and are never recorded.
         const covered =
-          effect === "allow"
-            ? matched.find((item) => item.source === "session" || item.source === "saved")
-            : undefined
+          effect === "allow" ? matched.find((item) => item.source === "session" || item.source === "saved") : undefined
         const grant: PermissionLog.Grant | undefined =
           covered?.rule && (covered.source === "session" || covered.source === "saved")
             ? { by: covered.source, rule: covered.rule }
             : undefined
-        const notice = {
+        const detail = {
+          ...notice,
           cause,
           rule: cause === "rule" ? asking?.rule : undefined,
           asker: asking?.resource ?? covered?.resource ?? input.resources[0],
-          agent: configuration.agent,
-          session: configuration.session,
+          grant,
         }
         const unattended = yield* Unattended
+        if (event.effect !== "deny" && policy?.effect === "ask") {
+          if (unattended === undefined)
+            return { effect: "ask" as const, message: event.message, policy: effective, required: true, ...detail }
+          return {
+            effect: "deny" as const,
+            message: `Permission ${input.action} needs approval, and nobody is present to give it`,
+            policy: effective,
+            ...detail,
+          }
+        }
+        const save = saveDenied ? undefined : input.save
         if (event.effect !== "ask" || unattended === undefined)
-          return { effect: event.effect, message: event.message, rules: all, grant, ...notice }
-        const settled = [...all, ...unattended]
-        const allowed = input.resources.every(
-          (resource) => evaluate(input.action, resource, settled).effect === "allow",
+          return { effect: event.effect, message: event.message, policy: effective, save, ...detail }
+        // When an evaluate hook downgraded `allow` to `ask`, unattended rules must explicitly allow the request
+        // rather than inheriting the pre-hook `allow` from `effective`.
+        const settled =
+          effect === "ask" ? PermissionPolicy.override(effective, unattended) : PermissionPolicy.fromRules(unattended)
+        if (
+          (effect === "ask" || input.resources.length > 0) &&
+          PermissionPolicy.evaluateAll(settled, input.action, input.resources, options) === "allow"
         )
-        if (allowed) return { effect: "allow" as const, message: event.message, rules: all, ...notice }
+          return { effect: "allow" as const, policy: effective, ...detail }
         return {
           effect: "deny" as const,
           message: `Permission ${input.action} needs approval, and nobody is present to give it`,
-          rules: all,
-          ...notice,
+          policy: effective,
+          ...detail,
         }
+      })
+
+    // A tool request the door asked for and nobody answered is reported with the policy that denied it.
+    const blocked = (
+      input: AssertInput,
+      result: { readonly policy: PermissionPolicy.Policy; readonly message?: string },
+    ) =>
+      new BlockedError({
+        rules: PermissionPolicy.relevant(result.policy, input.action),
+        permission: input.action,
+        resources: input.resources,
+        reason: result.message,
       })
 
     // Repeats are counted per session and per exact ask, so the second identical request can offer an
@@ -404,25 +467,23 @@ const layer = Layer.effect(
       return previous > 0
     }
 
-    function request(input: AssertInput, message?: string): Request {
+    function request(input: AssertInput, result: Pick<Verdict, "message" | "required" | "save">): Request {
+      const base = input.metadata && withoutUndefined(input.metadata)
+      const metadata = result.required ? { ...base, required: true } : base
       return {
         id: input.id ?? ID.create(),
         sessionID: input.sessionID,
         action: input.action,
         resources: input.resources,
-        save: input.save,
+        save: result.save,
         scope: scope(input, {
           repeat: repeatAsk(input),
           directory: location.directory,
           root: location.project.directory,
         }),
-        // Tools copy optional inputs straight into metadata; undefined values are not JSON and would
-        // fail the HttpApi response encoder when clients list pending requests.
-        metadata:
-          input.metadata &&
-          Object.fromEntries(Object.entries(input.metadata).filter(([, value]) => value !== undefined)),
+        metadata,
         source: row(input.source),
-        message,
+        message: result.message,
       }
     }
 
@@ -454,8 +515,7 @@ const layer = Layer.effect(
             yield* Deferred.fail(deferred, new DeclinedError())
             return item
           }
-          if (pending.has(request.id))
-            return yield* Effect.die(new Error(`Duplicate pending permission ID: ${request.id}`))
+          if (pending.has(request.id)) return yield* new AlreadyExistsError({ requestID: request.id })
           pending.set(request.id, item)
           yield* bus
             .publish(Permission.Event.Asked, request)
@@ -483,7 +543,7 @@ const layer = Layer.effect(
     const ask = Effect.fn("Permission.ask")(function* (input: AssertInput) {
       if (closed) return { id: input.id ?? ID.create(), effect: "deny" as const }
       const result = yield* evaluateInput(input)
-      const value = request(input, result.message)
+      const value = request(input, result)
       if (result.effect === "ask") yield* create(value, result.agent ?? input.agent, result)
       else yield* logUse(value.id, input, result)
       return { id: value.id, effect: result.effect }
@@ -495,21 +555,17 @@ const layer = Layer.effect(
         const result = yield* evaluateInput(input)
         return yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
-            if (result.effect === "deny") {
-              return yield* new BlockedError({
-                rules: relevant(input, result.rules),
-                permission: input.action,
-                resources: input.resources,
-                reason: result.message,
-              })
-            }
+            if (result.effect === "deny") return yield* blocked(input, result)
             if (result.effect === "allow") {
               yield* logUse(input.id ?? ID.create(), input, result)
               // Already allowed by a rule or a live grant: no scope changes hands, so this is
               // reported as a one-time allow rather than inventing one.
               return { reply: "once" as const }
             }
-            const item = yield* create(request(input, result.message), result.agent ?? input.agent, result)
+            const item = yield* create(request(input, result), result.agent ?? input.agent, result).pipe(
+              // Internal callers never supply a request ID, so a duplicate is a defect here, not caller input.
+              Effect.catchTag("Permission.AlreadyExistsError", (error) => Effect.die(error)),
+            )
             return yield* restore(Deferred.await(item.deferred)).pipe(
               // Deliberate defect tunnel: leaves wrap execution in blanket `mapError`, which
               // must not convert a user's decline into model-facing tool output. The decline
@@ -531,12 +587,7 @@ const layer = Layer.effect(
     const assertNotDenied = Effect.fn("Permission.assertNotDenied")(function* (input: AssertInput) {
       const result = yield* evaluateInput(input)
       if (result.effect !== "deny") return
-      return yield* new BlockedError({
-        rules: relevant(input, result.rules),
-        permission: input.action,
-        resources: input.resources,
-        reason: result.message,
-      })
+      return yield* blocked(input, result)
     })
 
     const allows = Effect.fn("Permission.allows")(function* (input: AssertInput) {
@@ -621,6 +672,7 @@ const layer = Layer.effect(
           if (input.reply === "session" && !sessionResources.length) return
 
           for (const [id, item] of pending) {
+            if (item.request.metadata?.required === true) continue
             // A session grant settles pending asks across the tree that approved it. Project-wide
             // saved rules can settle pending asks everywhere.
             if (grantRoot !== undefined && (yield* sessionRoot(item.request.sessionID)) !== grantRoot) continue
@@ -658,12 +710,46 @@ const layer = Layer.effect(
       return Array.from(pending.values(), (item) => item.request).filter((request) => request.sessionID === sessionID)
     })
 
+    // Standalone asks have no awaiting fiber, so a Session delete must reject them at the owner.
+    yield* bus.subscribe(SessionEvent.Deleted).pipe(
+      Stream.runForEach((event) =>
+        InteractionSettlement.settle({ sessionID: event.data.sessionID, permission: { forSession, reply } }),
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+
     return Service.of({ ask, assert, assertNotDenied, allows, reply, get, forSession, list, nested, close })
   }),
 )
 
+// A configured `*` / `*` ask matches every resource and decides nothing, so it is the fallback in
+// everything but name. Reporting it as the winning rule would hide that no specific rule applied.
+function blanketAsk(rule: Permission.Rule) {
+  return rule.effect === "ask" && rule.action === "*" && rule.resource === "*"
+}
+
+// Tools copy optional inputs straight into metadata, nested objects included; undefined values are not JSON
+// and would fail the HttpApi response encoder when clients list pending requests.
+function withoutUndefined(record: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(record)
+      .filter(([, value]) => value !== undefined)
+      .map(([key, value]) => [key, isRecord(value) ? withoutUndefined(value) : value]),
+  )
+}
+
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Bus.node, Location.node, Agent.node, SessionStore.node, PermissionSaved.node, PluginHooks.node],
+  deps: [
+    Bus.node,
+    Config.node,
+    Environment.node,
+    Location.node,
+    Machines.node,
+    Agent.node,
+    SessionStore.node,
+    PermissionSaved.node,
+    PluginHooks.node,
+  ],
 })

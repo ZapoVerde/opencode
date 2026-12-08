@@ -13,7 +13,7 @@
   },
   "devDependencies": {
     "@opencode/app-harness": "workspace:*",
-    "@opencode/stories": "workspace:*",
+    "@opencode/lab": "workspace:*",
     "@playwright/test": "catalog:",
     "@tsconfig/node22": "catalog:",
     "@types/bun": "catalog:",
