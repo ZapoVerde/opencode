@@ -1667,10 +1667,6 @@
       --permission-risk-bg: var(--v2-state-bg-danger);
       --permission-risk-border: var(--v2-state-border-danger);
     }
-
-    [data-slot="permission-icon"] [data-slot="icon-svg"] {
-      color: var(--permission-risk-fg, var(--icon-warning-base));
-    }
   }
 
   [data-slot="permission-risk"] {
@@ -1696,23 +1692,16 @@
 
   [data-slot="permission-row"] {
     display: grid;
-    grid-template-columns: 20px 1fr;
+    grid-template-columns: minmax(0, 1fr);
     column-gap: 8px;
     align-items: start;
   }
 
   [data-slot="permission-row"][data-variant="header"] {
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
-  }
-
-  [data-slot="permission-icon"] {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  [data-slot="permission-icon"] [data-slot="icon-svg"] {
-    color: var(--icon-warning-base);
+    gap: 4px 8px;
   }
 
   [data-slot="permission-header-title"] {
@@ -1722,6 +1711,7 @@
     line-height: var(--line-height-base);
     color: var(--v2-text-text-base);
     min-width: 0;
+    flex: 1 1 auto;
   }
 
   [data-slot="permission-content"] {
@@ -1824,7 +1814,7 @@
     /* Takes the remaining height so the long resource list scrolls inside the dock instead of growing it. */
     flex: 1 1 auto;
     min-height: 0;
-    grid-template-columns: 20px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     align-items: stretch;
     overflow: hidden;

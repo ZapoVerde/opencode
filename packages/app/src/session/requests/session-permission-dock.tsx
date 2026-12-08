@@ -6,7 +6,6 @@ import { makeEventListener } from "@solid-primitives/event-listener"
 import { abort } from "@opencode/util/abort"
 import { Button } from "@opencode/ui/button"
 import { DockPrompt } from "@opencode/session-ui/dock-prompt"
-import { Icon } from "@opencode/ui/icon"
 import { useLanguage } from "@/runtime/i18n/language"
 import { describePermission } from "./permission-description"
 import { cachedReview, reviewInFlight, startReview } from "./review-cache"
@@ -122,9 +121,6 @@ export function SessionPermissionDock(props: {
       header={
         <>
           <div data-slot="permission-row" data-variant="header" data-risk={description().risk}>
-            <span data-slot="permission-icon">
-              <Icon name="warning" size="normal" />
-            </span>
             <div data-slot="permission-header-title">
               {props.agent
                 ? language.t("permission.title.outside", { agent: props.agent.name })
@@ -161,7 +157,6 @@ export function SessionPermissionDock(props: {
       }
     >
       <div data-slot="permission-row">
-        <span data-slot="permission-spacer" aria-hidden="true" />
         <div data-slot="permission-summary">
           {/* A tool the dock has no plain-English summary for (an MCP tool, for example) still has to name itself. */}
           <Show when={description().summary === "permission.summary.default"}>
@@ -214,7 +209,6 @@ export function SessionPermissionDock(props: {
 
       <Show when={props.request.resources.length > 0}>
         <div data-slot="permission-row" data-variant="patterns">
-          <span data-slot="permission-spacer" aria-hidden="true" />
           <div data-slot="permission-patterns">
             <div data-slot="permission-details-label">{language.t("permission.details")}</div>
             <Show when={input().length > 0}>
