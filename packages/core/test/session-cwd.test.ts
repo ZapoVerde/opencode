@@ -439,15 +439,12 @@ on.live("asks for external_directory outside the machine cwd, not inside it", ()
       })
       expect(external(tools.assertions)).toEqual([])
 
+      // Reads are free in and out of the project, so a machine path outside the session cwd reads without an
+      // external-directory ask.
       expect(yield* run(executeTool(registry, call("read", { path: "gpu:/work/other/outside.txt" })))).toMatchObject({
         status: "completed",
       })
-      expect(external(tools.assertions)).toEqual([
-        expect.objectContaining({
-          action: "external_directory",
-          resources: ["gpu:/work/other/*"],
-        }),
-      ])
+      expect(external(tools.assertions)).toEqual([])
     }).pipe(Effect.provide(graph(tools)))
   }),
 )
