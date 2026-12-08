@@ -7,6 +7,7 @@ export function permissionReviewPrompt(request: PermissionRequest, agent?: Revie
   const resources = request.resources
     .map((resource) => `- ${redactSecrets(resource).slice(0, 1500)}`)
     .join("\n")
+
   const scope = request.scope?.label ?? "Allow once only"
 
   return `You are the Reviewer for a coding agent permission request. You never approve or deny. You help the person decide whether to trust one pending action.

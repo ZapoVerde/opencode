@@ -27,7 +27,10 @@ export function SessionPermissionDock(props: {
 }) {
   const language = useLanguage()
   const description = () => describePermission(props.request, props.agent?.id)
+  // SAFETY: every key passed here is a literal permission.* key from this file; the helper only widens the
+  // dynamic summary keys to the same parameter type.
   const t = (key: string) => language.t(key as Parameters<typeof language.t>[0])
+
   // The tool and its arguments name what is being approved, so show them rather than only the action.
   const input = () =>
     Option.match(decodeToolInput(props.request.metadata?.input), {
@@ -35,6 +38,7 @@ export function SessionPermissionDock(props: {
       onSome: (value) =>
         Object.entries(value).map(([key, item]) => `${key}: ${isString(item) ? item : JSON.stringify(item)}`),
     })
+
   let reviewAbort: AbortController | undefined
   const [reviewFailed, setReviewFailed] = createSignal(false)
   // A review follows the open dock. A call this dock started is abandoned on unmount so a stale model call
@@ -90,6 +94,7 @@ export function SessionPermissionDock(props: {
   onMount(() => {
     requestMeasure()
     makeEventListener(window, "resize", requestMeasure)
+
     if (window.visualViewport) makeEventListener(window.visualViewport, "resize", requestMeasure)
 
     const region = root?.closest('[data-component="session-composer-dock"]')
@@ -105,9 +110,12 @@ export function SessionPermissionDock(props: {
 
   const route = () => {
     const target = description().target
+
     if (!target || !props.onRoute) return
     const agent = props.agents?.find((item) => item.id === target.agent)
+
     if (props.agents && !agent) return
+
     return {
       ...target,
       name: agent?.name ?? target.agent[0].toUpperCase() + target.agent.slice(1),

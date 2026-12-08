@@ -59,6 +59,7 @@ for (const { width, ...profile } of [
         notices.evaluateAll((nodes) =>
           nodes.map((node) => {
             const style = getComputedStyle(node)
+            // SAFETY: evaluateAll yields Element nodes from the notice list; only the height below needs HTMLElement.
             const element = node as HTMLElement
 
             return {

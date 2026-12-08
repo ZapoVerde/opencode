@@ -1,3 +1,5 @@
+import type { JsonValue } from "@opencode/client/promise"
+import { Option, Schema } from "effect"
 import { createSignal } from "solid-js"
 
 /**
@@ -12,15 +14,32 @@ const POLL_MS = 60_000
 const [attention, setAttention] = createSignal(0)
 
 let started = false
+
 let timer: ReturnType<typeof setInterval> | undefined
 
-/** Read `counts.needsYou` from the board payload; anything unreadable counts as zero. */
-function needsYou(input: unknown): number {
-  if (typeof input !== "object" || input === null) return 0
-  const counts = (input as Record<string, unknown>).counts
-  if (typeof counts !== "object" || counts === null) return 0
-  const value = (counts as Record<string, unknown>).needsYou
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0
+/**
+ * The board payload, decoded at the network boundary. Everything else in this
+ * module works on the decoded shape, so a malformed board is "no board" here
+ * rather than a `typeof` branch in the poll.
+ */
+const Board = Schema.Struct({
+  counts: Schema.optional(Schema.NullOr(Schema.Struct({ needsYou: Schema.optional(Schema.Finite) }))),
+})
+
+type Board = typeof Board.Type
+
+const decodeBoard = Schema.decodeUnknownOption(Board)
+
+/** Decode `counts.needsYou` from an arbitrary payload; anything unreadable is empty. */
+function parseBoard(input: JsonValue): Board {
+  return Option.getOrElse(decodeBoard(input), () => ({}))
+}
+
+/** Read `counts.needsYou` from a decoded board; absent or non-positive counts as zero. */
+function needsYou(board: Board): number {
+  const value = board.counts?.needsYou
+
+  return value !== undefined && value > 0 ? value : 0
 }
 
 /** The one call this module makes; a narrow type keeps the test fetcher honest. */
@@ -29,7 +48,7 @@ type BoardFetch = (input: string, init?: RequestInit) => Promise<Response>
 async function refresh(fetcher: BoardFetch = fetch) {
   try {
     const response = await fetcher("/tickets/api/board", { cache: "no-store" })
-    setAttention(response.ok ? needsYou(await response.json()) : 0)
+    setAttention(response.ok ? needsYou(parseBoard(await response.json())) : 0)
   } catch {
     // A missing board is not an error worth surfacing; the entry still opens.
     setAttention(0)
@@ -47,6 +66,7 @@ function start(fetcher: BoardFetch = fetch) {
 /** The board's waiting count. Reading this subscribes the caller to it. */
 export function ticketsAttention() {
   start()
+
   return attention()
 }
 
@@ -58,4 +78,4 @@ export function stopTicketsAttention() {
   setAttention(0)
 }
 
-export const ticketsAttentionInternals = { needsYou, refresh, start, stop: stopTicketsAttention }
+export const ticketsAttentionInternals = { needsYou, parseBoard, refresh, start, stop: stopTicketsAttention }

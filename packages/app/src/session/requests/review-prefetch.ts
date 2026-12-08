@@ -32,6 +32,7 @@ export function createPermissionReviewPrefetcher(input: { sdk: ServerSDK; data: 
     input.sdk.event.on("permission.replied", (event) => {
       answered.add(event.data.requestID)
       const timer = timers.get(event.data.requestID)
+
       if (timer) clearTimeout(timer)
       timers.delete(event.data.requestID)
     }),
@@ -45,6 +46,7 @@ export function createPermissionReviewPrefetcher(input: { sdk: ServerSDK; data: 
 
   onCleanup(() => {
     disposed = true
+
     for (const timer of timers.values()) clearTimeout(timer)
     timers.clear()
     unsubscribe.forEach((stop) => stop())
@@ -52,12 +54,14 @@ export function createPermissionReviewPrefetcher(input: { sdk: ServerSDK; data: 
 
   function schedule(request: PermissionRequest) {
     if (disposed || request.message || attempted.has(request.id)) return
+
     if (cachedReview(request.id) || reviewInFlight(request.id) || timers.has(request.id)) return
     remember(request.id)
     timers.set(
       request.id,
       setTimeout(() => {
         timers.delete(request.id)
+
         if (disposed || answered.has(request.id)) return
         queue.push(request)
         drain()
@@ -68,6 +72,7 @@ export function createPermissionReviewPrefetcher(input: { sdk: ServerSDK; data: 
   function drain() {
     while (!disposed && running < concurrentReviews && queue.length > 0) {
       const request = queue.shift()
+
       if (!request) return
       running += 1
       void review(request).finally(() => {

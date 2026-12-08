@@ -577,6 +577,7 @@ test("keeps the session mounted while a permission review is in flight", async (
 test("reviews a pending permission before its session is opened", async ({ page }) => {
   const otherID = "ses_request_review_prefetch"
   const reviews: { sessionID: string; prompt: string }[] = []
+
   const workspace = await mockWorkspace(page, {
     name: "RequestDocks",
     directory,
@@ -624,7 +625,7 @@ test("reviews a pending permission before its session is opened", async ({ page 
 })
 
 test("surfaces the decisions when a long permission request arrives over the composer", async ({ page }) => {
-  const sessionPermissions: Record<string, unknown[]> = { [sessionID]: [] }
+  const sessionPermissions = { [sessionID]: [] }
   const workspace = await mockServer(page, { sessionPermissions })
   await page.setViewportSize({ width: 390, height: 664 })
   await page.goto(sessionHref(sessionID))

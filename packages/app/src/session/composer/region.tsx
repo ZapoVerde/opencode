@@ -344,10 +344,13 @@ export function createActiveSessionRegion(input: {
   ])
 
   const permissionAgents = createMemo(() => data.location.agent.list({ directory: location().directory }) ?? [])
+
   const permissionAgent = createMemo(() => {
     const id = input.session.data.info()?.agent
+
     return permissionAgents().find((agent) => agent.id === id || agent.name === id)
   })
+
   const reviewPermission = (request: PermissionRequest, signal: AbortSignal) =>
     server.api.session
       .generate(
@@ -361,10 +364,12 @@ export function createActiveSessionRegion(input: {
 
   const routePermission = (agent: string) => {
     const sessionID = input.session.identity.sessionID()
+
     if (!sessionID) return
     const target = permissionAgents().find((item) => item.id === agent)
     input.timeline.actions.resume()
     state.decide("reject", language.t("permission.route.rejected", { agent: target?.name ?? agent }))
+
     if (target) local.agent.set(target.id)
     void server.api.session
       .switchAgent({ sessionID, agent })

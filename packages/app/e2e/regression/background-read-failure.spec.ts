@@ -12,6 +12,7 @@ test("failed event-driven reads report an error and recover without an unhandled
   await page.route(path, (route) => route.abort("failed"))
   const requested = page.waitForRequest(path)
   await palette.push([
+    // SAFETY: this is the wire shape of a session.viewed event for the session the palette opened.
     {
       id: "evt_failed_refresh",
       created: 2,
@@ -30,6 +31,7 @@ test("failed event-driven reads report an error and recover without an unhandled
   await palette.input.press("Escape")
   await page.unroute(path)
   await palette.push([
+    // SAFETY: this is the wire shape of a session.renamed event for the same session.
     {
       id: "evt_recovered_refresh",
       created: 3,

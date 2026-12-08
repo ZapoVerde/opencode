@@ -303,12 +303,9 @@ export function createSessionRequestModel() {
     // A request another client or the TUI already answered counts as replied.
     void serverSDK.api.permission
       .reply(
-        {
-          sessionID: effect.sessionID,
-          requestID,
-          decision: effect.decision,
-          ...(effect.message === undefined ? {} : { message: effect.message }),
-        },
+        effect.message === undefined
+          ? { sessionID: effect.sessionID, requestID, decision: effect.decision }
+          : { sessionID: effect.sessionID, requestID, decision: effect.decision, message: effect.message },
         { signal: controller.signal },
       )
       .then(

@@ -3,7 +3,9 @@ import { createSignal } from "solid-js"
 // One review per pending request, shared by the app-level prefetch and any open dock. Switching away and
 // back must neither start a second model call nor lose a brief that already arrived.
 const completed = new Map<string, string>()
+
 const inFlight = new Map<string, Promise<string | undefined>>()
+
 const completedLimit = 50
 
 const [revision, setRevision] = createSignal(0)
@@ -27,10 +29,12 @@ export function reviewInFlight(requestID: string) {
 export function rememberReview(requestID: string, text: string) {
   completed.delete(requestID)
   completed.set(requestID, text)
+
   for (const oldest of completed.keys()) {
     if (completed.size <= completedLimit) break
     completed.delete(oldest)
   }
+
   changed()
 }
 
@@ -40,6 +44,7 @@ export function rememberReview(requestID: string, text: string) {
  */
 export function startReview(requestID: string, run: () => Promise<string | undefined>) {
   const running = inFlight.get(requestID)
+
   if (running) return running
 
   const promise = run()

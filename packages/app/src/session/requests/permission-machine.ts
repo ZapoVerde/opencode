@@ -66,14 +66,22 @@ export function transitionPermissionReply(
     return {
       state: { status: "responding", attempt, sessionID: event.sessionID, decision: event.decision },
       effects: [
-        {
-          type: "reply",
-          attempt,
-          sessionID: event.sessionID,
-          decision: event.decision,
-          ...(event.message === undefined ? {} : { message: event.message }),
-          timeoutMs: PERMISSION_REPLY_TIMEOUT_MS,
-        },
+        event.message === undefined
+          ? {
+              type: "reply",
+              attempt,
+              sessionID: event.sessionID,
+              decision: event.decision,
+              timeoutMs: PERMISSION_REPLY_TIMEOUT_MS,
+            }
+          : {
+              type: "reply",
+              attempt,
+              sessionID: event.sessionID,
+              decision: event.decision,
+              message: event.message,
+              timeoutMs: PERMISSION_REPLY_TIMEOUT_MS,
+            },
       ],
     }
   }

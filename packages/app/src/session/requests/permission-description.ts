@@ -109,6 +109,7 @@ export function describePermission(
 ): PermissionDescription {
   if (request.action === "shell") {
     const category = categorize(request.resources)
+
     return {
       summary: summaries[category],
       consequence: consequences[category],
@@ -127,6 +128,7 @@ export function describePermission(
 
   if (request.action === "read") {
     const secret = isSecret(request.resources)
+
     return {
       summary: secret ? "permission.summary.readSecret" : "permission.summary.read",
       consequence: secret ? "permission.consequence.secret" : undefined,
@@ -136,6 +138,7 @@ export function describePermission(
 
   if (request.action === "edit" || request.action === "write" || request.action === "patch") {
     const secret = isSecret(request.resources)
+
     return {
       summary: secret ? "permission.summary.editSecret" : "permission.summary.edit",
       consequence: secret ? "permission.consequence.secret" : undefined,
@@ -152,6 +155,7 @@ export function describePermission(
       target: route(agent, request.action),
     }
   }
+
   if (request.action === "websearch") {
     return {
       summary: "permission.summary.websearch",
@@ -160,6 +164,7 @@ export function describePermission(
       target: route(agent, request.action),
     }
   }
+
   if (request.action === "external_directory") {
     return {
       summary: "permission.summary.external",
@@ -167,10 +172,14 @@ export function describePermission(
       risk: "medium",
     }
   }
+
   if (request.action === "subagent" || request.action === "task")
     return { summary: "permission.summary.subagent", risk: "low" }
+
   if (request.action === "question") return { summary: "permission.summary.question", risk: "low" }
+
   if (request.action === "skill") return { summary: "permission.summary.skill", risk: "low" }
+
   if (request.action === "glob" || request.action === "grep")
     return { summary: "permission.summary.search", risk: "low" }
 
@@ -180,18 +189,22 @@ export function describePermission(
 export function categorize(resources: readonly string[]): Category {
   const command = resources.join("\n")
   const category = categories.find((item) => item.pattern.test(command))?.category ?? "default"
+
   // A request against the loopback interface never leaves this machine, so "Use the internet" would
   // overstate it. Judge each statement, because "curl localhost/health && echo ok" stays here while
   // "curl localhost/health && curl elsewhere" does not.
   if (category !== "network") return category
+
   const targets = command
     .split(/[;&|\n]+/)
     .map((statement) => statement.trim().split(/\s+/))
     .filter((words) => networkTool.test(words[0] ?? ""))
     .map((words) => words.map(host).filter((item): item is string => item !== undefined))
+
   // No network statement to judge, or one whose target cannot be read (an unexpanded variable, a bare
   // remote name), is not evidence that the command stays local.
   if (targets.length === 0) return "network"
+
   return targets.every((hosts) => hosts.length > 0 && hosts.every(isLocalHost)) ? "default" : "network"
 }
 
@@ -201,14 +214,18 @@ export function categorize(resources: readonly string[]): Category {
 function host(token: string) {
   const word = token.replace(/^["']|["']$/g, "")
   const url = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?(\[[^\]]+\]|[^/:?#]+)/i.exec(word)
+
   if (url) return url[1]
   const authority = /^([a-z0-9.-]+):\d+(?:\/|$)/i.exec(word)
+
   if (authority) return authority[1]
+
   if (/^(?:localhost|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-f:]+\])$/i.test(word)) return word
 }
 
 function isLocalHost(host: string) {
   const value = host.toLowerCase().replace(/^\[|\]$/g, "")
+
   return (
     value === "localhost" ||
     value === "::" ||
@@ -222,7 +239,9 @@ function isLocalHost(host: string) {
 function isSecret(resources: readonly string[]) {
   return resources.some((resource) => {
     const value = resource.replaceAll("\\", "/").toLowerCase()
+
     if (value.endsWith(".env.example") || value.endsWith(".env.sample")) return false
+
     return (
       /(^|\/)\.env(\..*)?$/.test(value) ||
       /(^|\/).*\.(pem|key|age)$/.test(value) ||
