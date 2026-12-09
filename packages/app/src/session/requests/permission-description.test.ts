@@ -103,6 +103,117 @@ describe("permission description", () => {
     })
   })
 
+  test("takes the label from the rule the engine recorded, not the path text", () => {
+    expect(
+      describePermission(
+        {
+          action: "read",
+          resources: [".env"],
+          cause: "rule",
+          rule: { action: "read", resource: "*.env", effect: "ask" },
+        },
+        "build",
+      ),
+    ).toEqual({
+      summary: "permission.summary.readSecret",
+      consequence: "permission.consequence.secret",
+      risk: "high",
+    })
+    expect(
+      describePermission(
+        {
+          action: "read",
+          resources: [".secrets/credentials.yaml"],
+          cause: "rule",
+          rule: { action: "read", resource: ".secrets/*", effect: "ask" },
+        },
+        "build",
+      ),
+    ).toMatchObject({ summary: "permission.summary.readSecret", risk: "high" })
+    // A path whose name carries no credential signal is still high when the policy's rule asked:
+    // the rule is what the person is approving, so the label must not depend on the name.
+    expect(
+      describePermission(
+        {
+          action: "read",
+          resources: ["notes.txt"],
+          cause: "rule",
+          rule: { action: "read", resource: "*.txt", effect: "ask" },
+        },
+        "build",
+      ).risk,
+    ).toBe("high")
+    expect(
+      describePermission(
+        {
+          action: "edit",
+          resources: [".env"],
+          cause: "rule",
+          rule: { action: "edit", resource: "*.env", effect: "ask" },
+        },
+        "build",
+      ).risk,
+    ).toBe("high")
+    // An ordinary read is low, and a request with no matched rule falls back to the categoriser.
+    expect(describePermission({ action: "read", resources: ["src/index.ts"], cause: "default" }, "build").risk).toBe(
+      "low",
+    )
+    // A universal ask gates every path, so it is not evidence the path is a credential; an ordinary
+    // file under it stays low, while the fallback still recognises `.env`.
+    expect(
+      describePermission(
+        {
+          action: "read",
+          resources: ["src/index.ts"],
+          cause: "rule",
+          rule: { action: "read", resource: "*", effect: "ask" },
+        },
+        "build",
+      ).risk,
+    ).toBe("low")
+    expect(
+      describePermission(
+        {
+          action: "read",
+          resources: [".env"],
+          cause: "rule",
+          rule: { action: "read", resource: "*", effect: "ask" },
+        },
+        "build",
+      ).risk,
+    ).toBe("high")
+    // A plugin turned this into an ask; its rule did not, so do not paint an ordinary read as a secret.
+    expect(
+      describePermission(
+        {
+          action: "read",
+          resources: ["src/index.ts"],
+          cause: "plugin",
+          rule: { action: "read", resource: "*", effect: "ask" },
+        },
+        "build",
+      ).risk,
+    ).toBe("low")
+  })
+
+  test("names a delete destructive even when it carries a rule", () => {
+    expect(
+      describePermission(
+        {
+          action: "delete",
+          resources: ["/tmp/opencode/x"],
+          cause: "rule",
+          rule: { action: "delete", resource: "/tmp/*", effect: "ask" },
+        },
+        "build",
+      ),
+    ).toEqual({
+      summary: "permission.summary.shell.destructive",
+      consequence: "permission.consequence.destructive",
+      risk: "high",
+    })
+  })
+
   test("names a delete as destructive", () => {
     expect(describePermission({ action: "delete", resources: ["/tmp/opencode/x"] }, "build")).toEqual({
       summary: "permission.summary.shell.destructive",

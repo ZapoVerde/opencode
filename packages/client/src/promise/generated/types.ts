@@ -314,6 +314,8 @@ export type PermissionScope = { id: string; label: string; resources: Array<stri
 
 export type PermissionSource = { type: "tool"; messageID: string; id: string }
 
+export type PermissionCause = "default" | "rule" | "plugin"
+
 export type PermissionSavedID = string
 
 export type CommandInfo = { name: string; description?: string }
@@ -950,18 +952,6 @@ export type Project = {
   sandboxes: Array<string>
 }
 
-export type PermissionRequest = {
-  id: PermissionID
-  sessionID: SessionID
-  action: string
-  resources: Array<string>
-  save?: Array<string>
-  scope?: PermissionScope
-  metadata?: { [x: string]: JsonValue }
-  source?: PermissionSource
-  message?: string
-}
-
 export type PermissionSavedInfo = {
   id: PermissionSavedID
   projectID: ProjectID
@@ -1293,6 +1283,20 @@ export type ModelVariant = {
 }
 
 export type PermissionRuleset = Array<PermissionRule>
+
+export type PermissionRequest = {
+  id: PermissionID
+  sessionID: SessionID
+  action: string
+  resources: Array<string>
+  save?: Array<string>
+  scope?: PermissionScope
+  metadata?: { [x: string]: JsonValue }
+  source?: PermissionSource
+  message?: string
+  cause?: PermissionCause
+  rule?: PermissionRule
+}
 
 export type AutomationActionPrompt = { type: "prompt"; prompt: string; to: AutomationTarget }
 
@@ -2043,6 +2047,8 @@ export type PermissionAsked = {
     metadata?: { [x: string]: any }
     source?: PermissionSource
     message?: string
+    cause?: PermissionCause
+    rule?: PermissionRule
   }
 }
 

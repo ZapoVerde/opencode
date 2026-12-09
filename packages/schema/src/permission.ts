@@ -30,6 +30,28 @@ export const Scope = Schema.Struct({
   resources: Schema.Array(Schema.String),
 }).annotate({ identifier: "Permission.Scope" })
 
+export const Effect = Schema.Literals(["allow", "deny", "ask"]).annotate({ identifier: "Permission.Effect" })
+export type Effect = typeof Effect.Type
+
+export interface Rule extends Schema.Schema.Type<typeof Rule> {}
+export const Rule = Schema.Struct({
+  action: Schema.String,
+  resource: Schema.String,
+  effect: Effect,
+}).annotate({ identifier: "Permission.Rule" })
+
+export const Ruleset = Schema.Array(Rule).annotate({ identifier: "Permission.Ruleset" })
+export type Ruleset = typeof Ruleset.Type
+
+/**
+ * Why the engine asked instead of allowing the request. `rule` means a configured rule matched a
+ * resolved resource; `default` means no specific rule did; `plugin` means a hook turned the request
+ * into an ask. Carried on the live request so the label a person reads is derived from the same
+ * decision, not a second classifier.
+ */
+export const Cause = Schema.Literals(["default", "rule", "plugin"]).annotate({ identifier: "Permission.Cause" })
+export type Cause = typeof Cause.Type
+
 const RequestFields = {
   sessionID: SessionID,
   action: Schema.String,
@@ -39,6 +61,10 @@ const RequestFields = {
   metadata: Schema.Record(Schema.String, Schema.Unknown).pipe(optional),
   source: Source.pipe(optional),
   message: Schema.String.pipe(optional),
+  /** Why the request asked. Optional so payloads from a server that predates it still decode. */
+  cause: Cause.pipe(optional),
+  /** The configured rule that asked, when `cause` is `rule`. Nullable for every other cause. */
+  rule: Rule.pipe(optional),
 }
 
 export const Request = Schema.Struct({
@@ -81,16 +107,3 @@ const Replied = ephemeral({
   },
 })
 export const Event = { Asked, Replied, Definitions: inventory(Asked, Replied) }
-
-export const Effect = Schema.Literals(["allow", "deny", "ask"]).annotate({ identifier: "Permission.Effect" })
-export type Effect = typeof Effect.Type
-
-export interface Rule extends Schema.Schema.Type<typeof Rule> {}
-export const Rule = Schema.Struct({
-  action: Schema.String,
-  resource: Schema.String,
-  effect: Effect,
-}).annotate({ identifier: "Permission.Rule" })
-
-export const Ruleset = Schema.Array(Rule).annotate({ identifier: "Permission.Ruleset" })
-export type Ruleset = typeof Ruleset.Type

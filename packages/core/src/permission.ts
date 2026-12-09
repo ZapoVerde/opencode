@@ -338,7 +338,7 @@ const layer = Layer.effect(
       readonly save?: readonly string[]
       readonly required?: boolean
       readonly cause?: PermissionLog.Cause
-      readonly rule?: PermissionLog.Rule
+      readonly rule?: Permission.Rule
       readonly asker?: string
       readonly grant?: PermissionLog.Grant
     }
@@ -446,7 +446,10 @@ const layer = Layer.effect(
         reason: result.message,
       })
 
-    function request(input: AssertInput, result: Pick<Verdict, "message" | "required" | "save">): Request {
+    function request(
+      input: AssertInput,
+      result: Pick<Verdict, "message" | "required" | "save" | "cause" | "rule">,
+    ): Request {
       const base = input.metadata && withoutUndefined(input.metadata)
       const metadata = result.required ? { ...base, required: true } : base
       return {
@@ -462,6 +465,10 @@ const layer = Layer.effect(
         metadata,
         source: row(input.source),
         message: result.message,
+        // The same winning rule and cause the log records, so a client can label the request from
+        // the decision the engine made instead of re-deriving one from command text or paths.
+        cause: result.cause,
+        rule: result.rule,
       }
     }
 

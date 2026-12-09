@@ -345,6 +345,66 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("stages the rule that decided a credential read on the live request", () =>
+    Effect.gen(function* () {
+      const rules = Agent.Info.default(Agent.ID.make("test")).permissions
+      yield* setup(rules)
+      const { service, fiber, request } = yield* waitForRequest({ action: "read", resources: [".env"] })
+
+      // The label a person reads derives from this rule, not a second classifier: it is the same
+      // rule `evaluate` picks for the resolved path, and the cause says a rule (not a plugin or the
+      // fallback) asked.
+      expect(request.cause).toBe("rule")
+      expect(request.rule).toEqual(Permission.evaluate("read", ".env", rules))
+      expect(request.rule).toEqual({ action: "read", resource: "*.env", effect: "ask" })
+
+      yield* service.reply({ requestID: request.id, reply: "once" })
+      yield* Fiber.join(fiber)
+    }),
+  )
+
+  it.effect("stages the rule that decided a credential directory and a delete", () =>
+    Effect.gen(function* () {
+      const rules: Permission.Ruleset = [
+        ...Agent.Info.default(Agent.ID.make("test")).permissions,
+        { action: "read", resource: ".secrets/*", effect: "ask" },
+        { action: "delete", resource: "/tmp/*", effect: "ask" },
+      ]
+      yield* setup(rules)
+
+      const secret = yield* waitForRequest({
+        action: "read",
+        resources: [".secrets/credentials.yaml"],
+      })
+      expect(secret.request.cause).toBe("rule")
+      expect(secret.request.rule).toEqual(Permission.evaluate("read", ".secrets/credentials.yaml", rules))
+      yield* secret.service.reply({ requestID: secret.request.id, reply: "once" })
+      yield* Fiber.join(secret.fiber)
+
+      const deleting = yield* waitForRequest({ action: "delete", resources: ["/tmp/opencode/x"] })
+      expect(deleting.request.cause).toBe("rule")
+      expect(deleting.request.rule).toEqual(Permission.evaluate("delete", "/tmp/opencode/x", rules))
+      yield* deleting.service.reply({ requestID: deleting.request.id, reply: "once" })
+      yield* Fiber.join(deleting.fiber)
+    }),
+  )
+
+  it.effect("leaves the rule absent when no configured rule asked", () =>
+    Effect.gen(function* () {
+      yield* setup([])
+      const { service, fiber, request } = yield* waitForRequest({
+        action: "delete",
+        resources: ["/tmp/opencode/x"],
+      })
+      // A delete that asked because nothing allowed it still reads as destructive; the label does
+      // not need a rule, it reads the request action.
+      expect(request.cause).toBe("default")
+      expect(request.rule).toBeUndefined()
+      yield* service.reply({ requestID: request.id, reply: "once" })
+      yield* Fiber.join(fiber)
+    }),
+  )
+
   it.effect("treats a blanket ask rule as the default and names the statement that asked", () =>
     Effect.gen(function* () {
       yield* setup([
@@ -933,6 +993,7 @@ describe("Permission", () => {
               root: "/project",
               trigger: { type: "at", at: "2026-11-25T12:00:00.000Z" },
             },
+            cause: "default",
           },
         ],
       })

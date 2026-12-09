@@ -104,7 +104,7 @@ const shellRisk: Record<Category, PermissionRisk> = {
 }
 
 export function describePermission(
-  request: Pick<PermissionRequest, "action" | "resources">,
+  request: Pick<PermissionRequest, "action" | "resources" | "cause" | "rule">,
   agent?: string,
 ): PermissionDescription {
   if (request.action === "shell") {
@@ -127,7 +127,11 @@ export function describePermission(
   }
 
   if (request.action === "read") {
-    const secret = isSecret(request.resources)
+    const kind = matchedKind(request)
+    if (kind === "destructive") return destructive()
+    // The policy asks on a credential path through a rule, so a matched ask rule is the credential
+    // decision. The resource-name check is only for a request an older server staged without one.
+    const secret = kind === "credential" || isSecret(request.resources)
 
     return {
       summary: secret ? "permission.summary.readSecret" : "permission.summary.read",
@@ -137,15 +141,13 @@ export function describePermission(
   }
 
   if (request.action === "delete") {
-    return {
-      summary: "permission.summary.shell.destructive",
-      consequence: "permission.consequence.destructive",
-      risk: "high",
-    }
+    return destructive()
   }
 
   if (request.action === "edit" || request.action === "write" || request.action === "patch") {
-    const secret = isSecret(request.resources)
+    const kind = matchedKind(request)
+    if (kind === "destructive") return destructive()
+    const secret = kind === "credential" || isSecret(request.resources)
 
     return {
       summary: secret ? "permission.summary.editSecret" : "permission.summary.edit",
@@ -192,6 +194,37 @@ export function describePermission(
     return { summary: "permission.summary.search", risk: "low" }
 
   return { summary: "permission.summary.default", risk: "medium" }
+}
+
+function destructive(): PermissionDescription {
+  return {
+    summary: "permission.summary.shell.destructive",
+    consequence: "permission.consequence.destructive",
+    risk: "high",
+  }
+}
+
+type RuleKind = "credential" | "destructive"
+
+/**
+ * What the engine's winning rule says the request is about. A request is staged only when the
+ * decision asked, and the request carries the rule and cause that asked, so the label can follow
+ * that decision. A read or edit a rule asked about is a credential decision (the default policy
+ * allows ordinary reads and asks only on credential paths); a delete is destructive. Without a
+ * matched rule, the request predates this field or a plugin asked, and the categoriser below is
+ * the fallback.
+ */
+function matchedKind(request: Pick<PermissionRequest, "action" | "cause" | "rule">): RuleKind | undefined {
+  const rule = request.rule
+  if (!rule || rule.effect !== "ask") return undefined
+  if (request.cause !== undefined && request.cause !== "rule") return undefined
+  if (request.action === "delete" || rule.action === "delete") return "destructive"
+  // A universal ask gates every path and says nothing about credentials, so it is not a credential
+  // rule; the fallback below still recognises the familiar credential names.
+  if (/^\*+(?: \*)?$/.test(rule.resource)) return undefined
+  if (request.action === "read") return "credential"
+  if (request.action === "edit" || request.action === "write" || request.action === "patch") return "credential"
+  return undefined
 }
 
 export function categorize(resources: readonly string[]): Category {
@@ -244,9 +277,10 @@ function isLocalHost(host: string) {
   )
 }
 
-// The policy asks on credential globs (`*.env`, `*.env.*`, `*env.*`, `*.secrets`, `*.pem`, ...).
-// The label has to use the same definition, or a request the policy treats as red renders green:
-// `secrets.enc.env` ends in `.env` but is not a basename of `.env`, and the old check missed it.
+// Fallback only: a request this engine stages carries the winning rule above, so the name check
+// below runs for a payload from an older server (or a plugin ask) that has no matched rule. It
+// mirrors the credential globs the policy used at the time, because `secrets.enc.env` ends in
+// `.env` but is not a basename of `.env`.
 const envSuffix = /(?:^|\/)[^/]*\.env$/
 
 const envInfix = /[^/]*env\.[^/]*$/

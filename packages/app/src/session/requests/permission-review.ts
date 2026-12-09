@@ -9,6 +9,9 @@ export function permissionReviewPrompt(request: PermissionRequest, agent?: Revie
     .join("\n")
 
   const scope = request.scope?.label ?? "Allow once only"
+  const rule = request.rule
+    ? `${request.rule.action} ${request.rule.resource} ${request.rule.effect}`
+    : "(no specific rule matched)"
 
   return `You are the Reviewer for a coding agent permission request. You never approve or deny. You help the person decide whether to trust one pending action.
 
@@ -23,6 +26,7 @@ Keep each line under 30 words. No markdown. Do not say allow or approve.
 
 AGENT: ${agent?.id ?? "unknown"} - ${agent?.name ?? "unknown"} - ${agent?.remit ?? "no remit"}
 ACTION: ${request.action}
+MATCHED RULE: ${rule}
 SCOPE CHOSEN BY THE ENGINE: ${scope}
 RESOURCES:
 ${resources || "(none)"}`
