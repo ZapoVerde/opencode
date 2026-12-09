@@ -1281,7 +1281,7 @@ describe("Permission", () => {
     }),
   )
 
-  it.effect("offers the exact command for the session when the same ask repeats", () =>
+  it.effect("offers the exact command for the session on the first ask", () =>
     Effect.gen(function* () {
       yield* setup()
       const service = yield* Permission.Service
@@ -1290,7 +1290,7 @@ describe("Permission", () => {
         action: "shell",
         resources: ['echo "probe"'],
       })
-      expect(first.request.scope).toBeUndefined()
+      expect(first.request.scope).toEqual({ id: "command", label: "this command", resources: ['echo "probe"'] })
       yield* service.reply({ requestID: first.request.id, reply: "once" })
       yield* Fiber.join(first.fiber)
 

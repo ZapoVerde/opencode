@@ -500,7 +500,10 @@ describe("ShellTool scanner permissions", () => {
         const prompts: Permission.Request[] = []
         for (const reply of ["reject", "once", "always", undefined] as const) {
           yield* Effect.promise(() => fs.rm(marker, { force: true }))
-          const result = yield* runPermissionCommand(registry, command, marker, reply ? [reply] : [])
+          // The script is two statements now, so a one-time answer covers only the first; the
+          // substitution and the redirect each get their own ask.
+          const replies: Permission.Reply[] = reply === "once" ? ["once", "once"] : reply ? [reply] : []
+          const result = yield* runPermissionCommand(registry, command, marker, replies)
           prompts.push(...result.requests)
           if (reply === "reject") {
             expect(Exit.isFailure(result.exit)).toBe(true)
@@ -520,14 +523,17 @@ describe("ShellTool scanner permissions", () => {
           expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("hello")
           if (reply === "once") expect(yield* saved.list()).toEqual([])
         }
-        expect(prompts).toHaveLength(3)
+        expect(prompts).toHaveLength(4)
         for (const request of prompts) {
-          expect(request).toMatchObject({
-            action: "shell",
-            resources: ["printf hello", 'printf %s "$SCAN_TEST" > marker'],
-            save: ["printf *", "printf *"],
-          })
+          expect(request).toMatchObject({ action: "shell", save: ["printf *"] })
+          expect(request.resources).toHaveLength(1)
         }
+        expect(prompts.map((request) => request.resources[0])).toEqual([
+          "printf hello",
+          "printf hello",
+          'printf %s "$SCAN_TEST" > marker',
+          "printf hello",
+        ])
         expect((yield* saved.list()).map((item) => item.resource)).toEqual(["printf *"])
 
         const agents = yield* Agent.Service
@@ -648,7 +654,7 @@ describe("ShellTool scanner permissions", () => {
         // Approving the shell command is not approving the file it writes.
         const unapprovedRedirect = yield* runPermissionCommand(registry, command, marker, ["once", "reject"])
         expect(unapprovedRedirect.requests).toMatchObject([
-          { action: "shell", resources: ["printf hello", "cat > marker"], save: ["printf *", "cat *"] },
+          { action: "shell", resources: ["cat > marker"], save: ["cat *"] },
           { action: "edit", resources: ["marker"] },
         ])
         expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
@@ -702,6 +708,40 @@ describe("ShellTool scanner permissions", () => {
 
         expect(result.requests).toMatchObject([{ action: "read", resources: [".env"] }])
         expect(result.exit).toMatchObject({ _tag: "Success", value: { status: "completed" } })
+      }),
+    ))
+
+  test("one read grant covers every read command for a credential file, and an echo of its name asks nothing", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "read", resource: "*.env", effect: "ask" },
+              { action: "edit", resource: "*.env", effect: "ask" },
+            ]
+          }),
+        )
+        yield* Effect.promise(() => fs.writeFile(path.join(fixture.active, ".env"), "SECRET=1\n"))
+        const marker = path.join(fixture.active, "marker")
+
+        // The shell command itself is allowed; the resolved file is what asks.
+        const first = yield* runPermissionCommand(registry, "cat .env", marker, ["session"])
+        expect(first.requests).toMatchObject([{ action: "read", resources: [".env"] }])
+
+        // The grant is the file, not the command: a different grep, ls, or a plain echo must not
+        // ask again. The echo is here because it merely names the file without reading it.
+        for (const command of ["grep -h 'SECRET=' .env", "ls -la .env", "echo '--- .env ---'"]) {
+          const next = yield* runPermissionCommand(registry, command, marker, [])
+          expect(next.requests).toEqual([])
+          expect(next.exit).toMatchObject({ _tag: "Success", value: { status: "completed" } })
+        }
+
+        // Writing the file is still an edit ask, not a read.
+        const write = yield* runPermissionCommand(registry, "echo SECRET=2 > .env", marker, ["once"])
+        expect(write.requests).toMatchObject([{ action: "edit", resources: [".env"] }])
       }),
     ))
 
@@ -890,7 +930,7 @@ describe("ShellTool conditional process substitution", () => {
             const command = '[[ -n <(printf reached > marker) ]]; wait "$!"'
             const result = yield* runPermissionCommand(registry, command, marker, [reply])
             expect(result.requests).toMatchObject([
-              { action: "shell", resources: ["printf reached > marker", 'wait "$!"'], save: ["printf *", "wait *"] },
+              { action: "shell", resources: ["printf reached > marker"], save: ["printf *"] },
             ])
             if (reply === "reject") {
               expect(Exit.isFailure(result.exit)).toBe(true)
@@ -1878,11 +1918,9 @@ describe("ShellTool", () => {
         ).pipe(
           Effect.andThen(
             Effect.sync(() => {
-              expect(assertions).toHaveLength(1)
-              expect(assertions[0]).toMatchObject({
-                resources: ["printf one", "printf two"],
-                save: ["printf *", "printf *"],
-              })
+              expect(assertions).toHaveLength(2)
+              expect(assertions[0]).toMatchObject({ resources: ["printf one"], save: ["printf *"] })
+              expect(assertions[1]).toMatchObject({ resources: ["printf two"], save: ["printf *"] })
             }),
           ),
         )

@@ -49,15 +49,20 @@ export const requests = Effect.fnUntraced(function* <E>(
     access.resolve({ path: directory, base: input.target, kind: "directory" }),
   )
   const external = FileAccess.externalDirectoryRequest([input.target, ...directories])
-  const command =
+  // One request per statement, not one per script: a statement that is allowed stages nothing, so a
+  // destructive `rm` no longer hides a whole batch of reads behind one card. The tool asserts each in
+  // turn; grouping by the grant is the caller's job, and the exact command is the grant.
+  const commands =
     parsed.commands.length > 0 || input.once
-      ? {
-          action: "shell",
-          resources: parsed.commands.length > 0 ? parsed.commands.map((command) => command.resource) : [input.command],
-          save: parsed.commands.map((command) => command.save),
-        }
-      : undefined
-  return [external, command].flatMap((request) =>
+      ? parsed.commands.length > 0
+        ? parsed.commands.map((command) => ({
+            action: "shell" as const,
+            resources: [command.resource],
+            save: [command.save],
+          }))
+        : [{ action: "shell" as const, resources: [input.command], save: [input.command] }]
+      : []
+  return [external, ...commands].flatMap((request) =>
     request ? [{ ...request, save: input.once ? undefined : request.save }] : [],
   )
 })

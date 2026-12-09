@@ -1,6 +1,7 @@
 export * as PermissionScope from "./scope.js"
 
-import { existsSync } from "node:fs"
+import { existsSync, statSync } from "node:fs"
+import os from "node:os"
 import path from "path"
 import type { Permission } from "@opencode/schema/permission"
 
@@ -11,7 +12,6 @@ type Input = {
 }
 
 type Options = {
-  readonly repeat?: boolean
   /** The session's working directory. Internal resources are relative to it. */
   readonly directory?: string
   /** The worktree root. A file grant never widens above it. */
@@ -136,14 +136,111 @@ export function scope(input: Input, options: Options = {}): Permission.Scope | u
   // File work is approved at the nearest project boundary, so a session grant covers a project tree
   // instead of one file at a time. The worktree root is never widened to a wildcard.
   if (input.action === "edit") return files(input.resources, options)
+  // Reads ask because a path matched a credential rule. Approving the same directory once per file
+  // turns an audit into a click per secret; the second ask offers the directory instead.
+  if (input.action === "read") return reads(input.resources, options)
   if (input.action !== "shell") return
 
   const family = families.find((item) => input.resources.every((resource) => item.match.test(resource.trim())))
   if (family) return { id: family.id, label: family.label, resources: [...family.resources] }
-  // The first ask of an unrecognised command is a one-time decision; once the same command asks again,
-  // let that exact statement be approved for the agent session.
-  if (!options.repeat) return
+  // A command with no family is granted exactly, never by prefix. That is narrow enough to offer on
+  // the first ask: the card says "this command", and a changed argument is a different grant. It no
+  // longer waits for a repeat, because a split batch asks once per command and the repeat would
+  // never arrive.
   return command(input.resources)
+}
+
+// A read that asked is a credential read in practice: the policy only asks when a path matches a
+// secret rule or a managed rule. One click per file is the wrong subject for an audit, so the ask
+// offers the directory that asked. The grant is a read grant — it cannot write, it cannot widen to
+// a system tree, and it dies with the session.
+const systemFolders = [
+  "/etc",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/lib",
+  "/lib64",
+  "/boot",
+  "/dev",
+  "/proc",
+  "/sys",
+  "/var",
+  "/opt",
+  "/root",
+]
+
+function reads(resources: readonly string[], options: Options): Permission.Scope | undefined {
+  const directory = options.directory
+  if (!directory || resources.length === 0) return
+
+  const exact = new Set<string>()
+  const folders = new Set<string>()
+  for (const resource of resources) {
+    if (!resource || /[*?]/.test(resource)) return
+    // `.` is the session directory itself: already allowed, and too broad to present as a subject.
+    if (resource === "." || resource === "./") continue
+    if (resource.includes("://")) {
+      exact.add(resource)
+      continue
+    }
+    // A path on a paired machine is not this process's to stat, but its exact name is still a safe
+    // grant; only the directory wildcard is withheld.
+    if (/^[^/]+:[^/]/.test(resource) && !/^[A-Za-z]:[\\/]/.test(resource)) {
+      exact.add(resource)
+      continue
+    }
+    const absolute = path.resolve(directory, resource)
+    if (isDirectory(absolute)) {
+      exact.add(stripSlash(resource))
+      addFolder(folders, stripSlash(resource))
+      continue
+    }
+    exact.add(resource)
+    const folder = folderOf(resource)
+    if (folder) addFolder(folders, folder)
+  }
+  if (exact.size === 0 && folders.size === 0) return
+
+  const names = [...folders].map((folder) => folder.slice(folder.lastIndexOf("/") + 1))
+  return {
+    id: "read",
+    label: names.length === 0 ? "these files" : names.length === 1 ? `reads in ${names[0]}` : "reads in these folders",
+    resources: [...[...folders].map((folder) => `${folder}/*`), ...exact],
+  }
+}
+
+function stripSlash(value: string) {
+  return value.replace(/[\\/]+$/, "")
+}
+
+function folderOf(resource: string) {
+  const normalized = resource.replaceAll("\\", "/")
+  const index = normalized.lastIndexOf("/")
+  if (index <= 0) return
+  return normalized.slice(0, index)
+}
+
+function addFolder(folders: Set<string>, folder: string) {
+  const normalized = stripSlash(folder).replaceAll("\\", "/")
+  if (!normalized || normalized === "." || normalized === ".." || normalized.startsWith("../")) return
+  if (normalized.includes("/../")) return
+  if (normalized.startsWith("/")) {
+    if (systemFolders.some((prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`))) return
+    if (normalized === os.homedir()) return
+    // A one- or two-segment absolute directory is a system or top-level tree, not a subject a person
+    // can judge from the prompt: `/config/workspace` would grant every read in the workspace.
+    if (normalized.split("/").filter(Boolean).length < 3) return
+  }
+  folders.add(normalized)
+}
+
+function isDirectory(absolute: string) {
+  try {
+    return statSync(absolute).isDirectory()
+  } catch {
+    return false
+  }
 }
 
 // A file has no project marker of its own, so walk up from its directory to the nearest project root

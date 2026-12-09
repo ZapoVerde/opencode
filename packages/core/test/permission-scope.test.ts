@@ -18,12 +18,34 @@ describe("permission session scope", () => {
     expect(Permission.scope(shell(["tsc --noEmit"]))).toMatchObject({ id: "build" })
   })
 
-  test("does not grant a session scope for risky or mixed commands", () => {
-    expect(Permission.scope(shell(["npm publish"]))).toBeUndefined()
-    expect(Permission.scope(shell(["git push origin dev"]))).toBeUndefined()
-    expect(Permission.scope(shell(["rm -rf build"]))).toBeUndefined()
-    expect(Permission.scope(shell(["git status", "npm publish"]))).toBeUndefined()
-    expect(Permission.scope(shell(["docker compose up -d"]))).toBeUndefined()
+  test("offers a risky command as an exact session grant, never a prefix", () => {
+    expect(Permission.scope(shell(["npm publish"]))).toEqual({
+      id: "command",
+      label: "this command",
+      resources: ["npm publish"],
+    })
+    expect(Permission.scope(shell(["git push origin dev"]))).toEqual({
+      id: "command",
+      label: "this command",
+      resources: ["git push origin dev"],
+    })
+    expect(Permission.scope(shell(["rm -rf build"]))).toEqual({
+      id: "command",
+      label: "this command",
+      resources: ["rm -rf build"],
+    })
+    expect(Permission.scope(shell(["docker compose up -d"]))).toEqual({
+      id: "command",
+      label: "this command",
+      resources: ["docker compose up -d"],
+    })
+    // A batch that reaches scope directly names both statements; the shell tool now asks per
+    // statement, so this is only the shape a caller can still produce.
+    expect(Permission.scope(shell(["git status", "npm publish"]))).toEqual({
+      id: "command",
+      label: "these commands",
+      resources: ["git status", "npm publish"],
+    })
   })
 
   test("grants package installs as their own family", () => {
@@ -33,12 +55,69 @@ describe("permission session scope", () => {
     })
   })
 
-  test("scopes a web fetch to the site, and leaves secrets alone", () => {
+  test("scopes a web fetch to the site", () => {
     expect(Permission.scope({ action: "webfetch", resources: ["https://example.com/docs"] })).toEqual({
       id: "site",
       label: "this site",
       resources: ["https://example.com/*"],
     })
+  })
+
+  test("scopes a secret read to the directory that asked, never a system tree", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "opencode-read-scope-"))
+    try {
+      mkdirSync(path.join(directory, "bigbrain-secrets"), { recursive: true })
+      writeFileSync(path.join(directory, "bigbrain-secrets", "secrets.enc.env"), "")
+      mkdirSync(path.join(directory, ".secrets"), { recursive: true })
+
+      expect(
+        Permission.scope({ action: "read", resources: ["bigbrain-secrets/secrets.enc.env"] }, { directory }),
+      ).toEqual({
+        id: "read",
+        label: "reads in bigbrain-secrets",
+        resources: ["bigbrain-secrets/*", "bigbrain-secrets/secrets.enc.env"],
+      })
+
+      // A directory resource is its own subject: do not widen to its parent.
+      expect(Permission.scope({ action: "read", resources: [".secrets"] }, { directory })).toEqual({
+        id: "read",
+        label: "reads in .secrets",
+        resources: [".secrets/*", ".secrets"],
+      })
+
+      // Two files in one directory ask for that directory once.
+      expect(
+        Permission.scope(
+          {
+            action: "read",
+            resources: ["/tmp/opencode/oldsecret/a.env", "/tmp/opencode/oldsecret/b.env"],
+          },
+          { directory },
+        ),
+      ).toEqual({
+        id: "read",
+        label: "reads in oldsecret",
+        resources: ["/tmp/opencode/oldsecret/*", "/tmp/opencode/oldsecret/a.env", "/tmp/opencode/oldsecret/b.env"],
+      })
+
+      // A bare file name has no narrower directory, so it is granted exactly.
+      expect(Permission.scope({ action: "read", resources: [".env"] }, { directory })).toEqual({
+        id: "read",
+        label: "these files",
+        resources: [".env"],
+      })
+
+      // A system directory is not offered as a session subject; the exact file still is.
+      expect(Permission.scope({ action: "read", resources: ["/etc/passwd"] }, { directory })).toEqual({
+        id: "read",
+        label: "these files",
+        resources: ["/etc/passwd"],
+      })
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+
+    // No session directory means no filesystem boundary to grant.
     expect(Permission.scope({ action: "read", resources: [".env"] })).toBeUndefined()
   })
 
@@ -55,14 +134,13 @@ describe("permission session scope", () => {
     })
   })
 
-  test("scopes a repeated unrecognised command to its exact statements", () => {
-    expect(Permission.scope(shell(['echo "=== board ==="']))).toBeUndefined()
-    expect(Permission.scope(shell(['echo "=== board ==="']), { repeat: true })).toEqual({
+  test("scopes an unrecognised command to its exact statement on the first ask", () => {
+    expect(Permission.scope(shell(['echo "=== board ==="']))).toEqual({
       id: "command",
       label: "this command",
       resources: ['echo "=== board ==="'],
     })
-    expect(Permission.scope(shell(["cat a.txt", "tail -3"]), { repeat: true })).toEqual({
+    expect(Permission.scope(shell(["cat a.txt", "tail -3"]))).toEqual({
       id: "command",
       label: "these commands",
       resources: ["cat a.txt", "tail -3"],
@@ -70,8 +148,8 @@ describe("permission session scope", () => {
   })
 
   test("leaves commands whose text would read as a wildcard a one-time decision", () => {
-    expect(Permission.scope(shell(["rm -rf build/*"]), { repeat: true })).toBeUndefined()
-    expect(Permission.scope(shell(["cat file?.txt"]), { repeat: true })).toBeUndefined()
+    expect(Permission.scope(shell(["rm -rf build/*"]))).toBeUndefined()
+    expect(Permission.scope(shell(["cat file?.txt"]))).toBeUndefined()
   })
 
   test("scopes external directory work to the paths that asked", () => {

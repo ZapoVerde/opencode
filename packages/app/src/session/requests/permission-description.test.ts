@@ -86,6 +86,21 @@ describe("permission description", () => {
       consequence: undefined,
       risk: "low",
     })
+    // The policy asks on `*.env`, not only on a file named `.env`. A credential file whose name
+    // merely ends in `.env` must not be painted green while the policy treats it as red.
+    expect(describePermission({ action: "read", resources: ["secrets.enc.env"] }, "build")).toMatchObject({
+      summary: "permission.summary.readSecret",
+      consequence: "permission.consequence.secret",
+      risk: "high",
+    })
+    expect(describePermission({ action: "read", resources: ["/config/workspace/.secrets"] }, "build").risk).toBe(
+      "high",
+    )
+    expect(describePermission({ action: "read", resources: ["secrets.enc.env.example"] }, "build")).toEqual({
+      summary: "permission.summary.read",
+      consequence: undefined,
+      risk: "low",
+    })
   })
 
   test("bands the request by how hard it is to undo", () => {

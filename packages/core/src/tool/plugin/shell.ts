@@ -384,9 +384,17 @@ export const Plugin = {
           return Permission.Policy.fromRules(agent?.permissions ?? [], session.permissions ?? [])
         }),
       })
+      const shared = Permission.invocation(context)
+      // Denies settle across the whole script before anything is staged, so a later `sudo` cannot
+      // leave an earlier `rm` card waiting for an answer that can never be spent.
       yield* Effect.forEach(
         requests,
-        (request) => permission.assert({ ...request, ...Permission.invocation(context) }),
+        (request) => permission.assertNotDenied({ ...request, ...shared }),
+        { discard: true },
+      )
+      yield* Effect.forEach(
+        requests,
+        (request) => permission.assert({ ...request, ...shared }),
         { discard: true },
       )
       // The shell decision comes first, so a denied command never asks about files it would have touched, and never
@@ -443,7 +451,6 @@ export const Plugin = {
           ...directories.flatMap((directory) => [directory.resource, `${directory.resource}/*`]),
         ]),
       ].filter(PermissionSecret.mightBeSecret)
-      const shared = Permission.invocation(context)
       if (reads.length > 0) yield* permission.assert({ action: "read", resources: reads, save: [], ...shared })
       const writes = writeRedirects.map(resource)
       if (writes.length > 0) yield* permission.assert({ action: "edit", resources: writes, save: [], ...shared })

@@ -236,18 +236,24 @@ function isLocalHost(host: string) {
   )
 }
 
+// The policy asks on credential globs (`*.env`, `*.env.*`, `*env.*`, `*.secrets`, `*.pem`, ...).
+// The label has to use the same definition, or a request the policy treats as red renders green:
+// `secrets.enc.env` ends in `.env` but is not a basename of `.env`, and the old check missed it.
+const envSuffix = /(?:^|\/)[^/]*\.env$/
+
+const envInfix = /[^/]*env\.[^/]*$/
+
+const secretsDir = /(?:^|\/)\.secrets(?:\/|$)/
+
+const credentialName = /(?:^|\/)(?:[^/]*\.(?:pem|key|age)|[^/]*credentials[^/]*\.ya?ml|[^/]*panel-password)$/
+
 function isSecret(resources: readonly string[]) {
   return resources.some((resource) => {
     const value = resource.replaceAll("\\", "/").toLowerCase()
 
     if (value.endsWith(".env.example") || value.endsWith(".env.sample")) return false
 
-    return (
-      /(^|\/)\.env(\..*)?$/.test(value) ||
-      /(^|\/).*\.(pem|key|age)$/.test(value) ||
-      /(^|\/).*credentials.*\.ya?ml$/.test(value) ||
-      /(^|\/).*panel-password$/.test(value)
-    )
+    return envSuffix.test(value) || envInfix.test(value) || secretsDir.test(value) || credentialName.test(value)
   })
 }
 
