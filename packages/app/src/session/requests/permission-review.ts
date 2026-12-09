@@ -9,6 +9,7 @@ export function permissionReviewPrompt(request: PermissionRequest, agent?: Revie
     .join("\n")
 
   const scope = request.scope?.label ?? "Allow once only"
+
   const rule = request.rule
     ? `${request.rule.action} ${request.rule.resource} ${request.rule.effect}`
     : "(no specific rule matched)"

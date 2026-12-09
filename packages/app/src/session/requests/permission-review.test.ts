@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test"
 import type { PermissionRequest } from "@opencode/client/promise"
 import { permissionReviewPrompt } from "./permission-review"
 
+// SAFETY: the fixture supplies every field the prompt reads; the cast lets each test override only
+// the fields under test without restating the rest of the request shape.
 const request = (overrides: Partial<PermissionRequest> = {}): PermissionRequest =>
   ({
     id: "per_1",

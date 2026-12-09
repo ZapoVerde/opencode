@@ -128,6 +128,7 @@ export function describePermission(
 
   if (request.action === "read") {
     const kind = matchedKind(request)
+
     if (kind === "destructive") return destructive()
     // The policy asks on a credential path through a rule, so a matched ask rule is the credential
     // decision. The resource-name check is only for a request an older server staged without one.
@@ -146,6 +147,7 @@ export function describePermission(
 
   if (request.action === "edit" || request.action === "write" || request.action === "patch") {
     const kind = matchedKind(request)
+
     if (kind === "destructive") return destructive()
     const secret = kind === "credential" || isSecret(request.resources)
 
@@ -216,14 +218,21 @@ type RuleKind = "credential" | "destructive"
  */
 function matchedKind(request: Pick<PermissionRequest, "action" | "cause" | "rule">): RuleKind | undefined {
   const rule = request.rule
+
   if (!rule || rule.effect !== "ask") return undefined
+
   if (request.cause !== undefined && request.cause !== "rule") return undefined
+
   if (request.action === "delete" || rule.action === "delete") return "destructive"
+
   // A universal ask gates every path and says nothing about credentials, so it is not a credential
   // rule; the fallback below still recognises the familiar credential names.
   if (/^\*+(?: \*)?$/.test(rule.resource)) return undefined
+
   if (request.action === "read") return "credential"
+
   if (request.action === "edit" || request.action === "write" || request.action === "patch") return "credential"
+
   return undefined
 }
 
