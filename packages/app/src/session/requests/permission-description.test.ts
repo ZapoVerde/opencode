@@ -103,6 +103,14 @@ describe("permission description", () => {
     })
   })
 
+  test("names a delete as destructive", () => {
+    expect(describePermission({ action: "delete", resources: ["/tmp/opencode/x"] }, "build")).toEqual({
+      summary: "permission.summary.shell.destructive",
+      consequence: "permission.consequence.destructive",
+      risk: "high",
+    })
+  })
+
   test("bands the request by how hard it is to undo", () => {
     // Low is a read of an ordinary file; medium writes, leaves the project, or is a command the categoriser
     // does not recognise; high is hard to undo or widens the agent's power.

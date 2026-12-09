@@ -150,8 +150,9 @@ export interface Options {
   readonly home?: string | null
   /** The path flavor used to join and compare scanned directories. */
   readonly path?: path.PlatformPath
-  /** Observes the candidate file words of each statement, for callers that check path rules. */
-  readonly files?: (words: readonly string[]) => void
+  /** Observes the candidate file words of each statement, with the statement that named them, for
+   *  callers that check path rules. The statement matters: `rm` is a delete, not a read. */
+  readonly files?: (words: readonly string[], resource: string) => void
 }
 
 export function scan(
@@ -175,7 +176,7 @@ export function scan(
     for (const item of scanned.commands) {
       // Declarations are skipped as standalone permission resources, while nested substitutions remain.
       if (item.declaration) continue
-      options.files?.(fileWords(item.rawWords))
+      options.files?.(fileWords(item.rawWords), item.resource)
       if (item.redirectPrefixEnd !== undefined) {
         const head = item.resource.slice(0, item.redirectPrefixEnd)
         const next = item.resource[item.redirectPrefixEnd]

@@ -136,6 +136,14 @@ export function describePermission(
     }
   }
 
+  if (request.action === "delete") {
+    return {
+      summary: "permission.summary.shell.destructive",
+      consequence: "permission.consequence.destructive",
+      risk: "high",
+    }
+  }
+
   if (request.action === "edit" || request.action === "write" || request.action === "patch") {
     const secret = isSecret(request.resources)
 

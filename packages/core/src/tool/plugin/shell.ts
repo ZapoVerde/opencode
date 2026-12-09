@@ -401,10 +401,14 @@ export const Plugin = {
       // pays for the second scan. `ShellPermissions` already scanned this command once; this scan exists because only
       // the local scanner records redirect targets and named file words, which upstream's request derivation drops.
       const named: string[] = []
+      const namedByCommand: Array<{ resource: string; words: string[] }> = []
       const parsed = yield* Effect.result(
         ShellParse.scan(invocation.command, invocation.shell, target.absolute, {
           home: target.machine === undefined ? undefined : null,
-          files: (words) => named.push(...words),
+          files: (words, resource) => {
+            named.push(...words)
+            namedByCommand.push({ resource, words: [...words] })
+          },
         }),
       )
       // A redirect is a file read or write, not just shell text. Assert it as one so a read-shaped
@@ -454,6 +458,18 @@ export const Plugin = {
       if (reads.length > 0) yield* permission.assert({ action: "read", resources: reads, save: [], ...shared })
       const writes = writeRedirects.map(resource)
       if (writes.length > 0) yield* permission.assert({ action: "edit", resources: writes, save: [], ...shared })
+      // `rm` is a delete, not a read. Resolving the statement's file words lets a scratch path be
+      // allowed while a project path still asks; the command text cannot tell `/tmp/opencode/x`
+      // from `/tmp/opencode/../../etc`.
+      const deleting = namedByCommand.filter(({ resource }) =>
+        /^(?:rm|rmdir|unlink|remove-item)\b/i.test(resource.trim()),
+      )
+      const deleteTargets = yield* Effect.forEach(
+        deleting.flatMap(({ words }) => words),
+        (word) => access.resolve({ path: word, base: target, kind: "file" }),
+      )
+      const deletes = [...new Set(deleteTargets.map((file) => file.resource))]
+      if (deletes.length > 0) yield* permission.assert({ action: "delete", resources: deletes, save: [], ...shared })
       // Approval can outlive the directory, so validate immediately before spawning.
       const workdir = yield* Environment.typeFollowing(target.environment.files, target.absolute).pipe(
         Effect.catchTag("Environment.NotFound", () =>

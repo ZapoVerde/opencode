@@ -745,6 +745,36 @@ describe("ShellTool scanner permissions", () => {
       }),
     ))
 
+  test("deleting a scratch file is allowed, deleting a project file asks", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "delete", resource: "*", effect: "ask" },
+              { action: "delete", resource: "/tmp/opencode/*", effect: "allow" },
+            ]
+          }),
+        )
+        yield* Effect.promise(() => fs.mkdir("/tmp/opencode", { recursive: true }))
+        const scratch = "/tmp/opencode/pc-door-delete-test"
+        yield* Effect.promise(() => fs.writeFile(scratch, "x"))
+        const marker = path.join(fixture.active, "marker")
+
+        const allowed = yield* runPermissionCommand(registry, `rm -f ${scratch}`, marker, [])
+        expect(allowed.requests).toEqual([])
+        expect(yield* Effect.promise(() => Bun.file(scratch).exists())).toBe(false)
+
+        const project = path.join(fixture.active, "delete-me")
+        yield* Effect.promise(() => fs.writeFile(project, "x"))
+        const asked = yield* runPermissionCommand(registry, `rm -f ${project}`, marker, ["once"])
+        expect(asked.requests).toMatchObject([{ action: "delete", resources: ["delete-me"] }])
+        expect(yield* Effect.promise(() => Bun.file(project).exists())).toBe(false)
+      }),
+    ))
+
   test("a directory change into a secret directory asks for read approval", () =>
     withScanner((registry, fixture) =>
       Effect.gen(function* () {
