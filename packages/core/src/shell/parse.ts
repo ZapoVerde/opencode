@@ -261,7 +261,12 @@ export function scan(
 // Candidate file words for the read check: skip the command head, dynamic words, URLs and flags, taking
 // the value of `--name=value` and PowerShell `-Name:value`. The permission rules decide which of these
 // are special; this only decides what to ask about.
+// `echo` and `printf` arguments are content, not paths. Without this, `printf 'fake-key' > out`
+// produced a phantom read for a file named `fake-key`, including a card scoped to it.
+const contentPrograms = new Set(["echo", "printf"])
+
 function fileWords(words: readonly string[]) {
+  if (contentPrograms.has(words[0] ?? "")) return []
   return words.slice(1).flatMap((raw) => {
     const word = raw.replace(/^["']|["']$/g, "")
     if (!word || word.includes("$") || word.includes("`") || word.includes("://")) return []

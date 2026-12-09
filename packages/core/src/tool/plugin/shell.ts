@@ -456,8 +456,11 @@ export const Plugin = {
         ]),
       ].filter(PermissionSecret.mightBeSecret)
       if (reads.length > 0) yield* permission.assert({ action: "read", resources: reads, save: [], ...shared })
-      const writes = writeRedirects.map(resource)
-      if (writes.length > 0) yield* permission.assert({ action: "edit", resources: writes, save: [], ...shared })
+      // One redirect target per ask. A multi-write command that touches one `.env` used to put
+      // every path it wrote on the same card, so the person saw collateral they were not deciding.
+      for (const write of writeRedirects.map(resource)) {
+        yield* permission.assert({ action: "edit", resources: [write], save: [], ...shared })
+      }
       // `rm` is a delete, not a read. Resolving the statement's file words lets a scratch path be
       // allowed while a project path still asks; the command text cannot tell `/tmp/opencode/x`
       // from `/tmp/opencode/../../etc`.

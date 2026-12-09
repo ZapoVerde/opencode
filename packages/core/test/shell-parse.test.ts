@@ -5,6 +5,22 @@ import path from "path"
 import { ShellParse } from "@opencode/core/shell/parse"
 
 describe("ShellParse", () => {
+  test("does not treat echo or printf content as file words", async () => {
+    const named: string[] = []
+    await Effect.runPromise(
+      ShellParse.scan("printf 'fake-key' > out.txt", "/bin/bash", "/workspace", {
+        files: (words) => named.push(...words),
+      }),
+    )
+    expect(named).toEqual([])
+
+    const cat: string[] = []
+    await Effect.runPromise(
+      ShellParse.scan("cat input.txt", "/bin/bash", "/workspace", { files: (words) => cat.push(...words) }),
+    )
+    expect(cat).toEqual(["input.txt"])
+  })
+
   test("splits bash commands and derives reusable prefixes", async () => {
     const result = await Effect.runPromise(
       ShellParse.scan("git status && npm run test -- --watch", "/bin/bash", "/workspace"),

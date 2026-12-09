@@ -702,9 +702,9 @@ describe("ShellTool scanner permissions", () => {
       Effect.gen(function* () {
         const saved = yield* PermissionSaved.Service
         const location = yield* Location.Service
-        yield* saved.add({ projectID: location.project.id, action: "shell", resources: ["printf *"] })
+        yield* saved.add({ projectID: location.project.id, action: "shell", resources: ["cat *"] })
         const marker = path.join(fixture.active, "marker")
-        const result = yield* runPermissionCommand(registry, "printf %s .env", marker, ["once"])
+        const result = yield* runPermissionCommand(registry, "cat .env", marker, ["once"])
 
         expect(result.requests).toMatchObject([{ action: "read", resources: [".env"] }])
         expect(result.exit).toMatchObject({ _tag: "Success", value: { status: "completed" } })
@@ -742,6 +742,29 @@ describe("ShellTool scanner permissions", () => {
         // Writing the file is still an edit ask, not a read.
         const write = yield* runPermissionCommand(registry, "echo SECRET=2 > .env", marker, ["once"])
         expect(write.requests).toMatchObject([{ action: "edit", resources: [".env"] }])
+      }),
+    ))
+
+  test("a multi-write command asks only for the credential write", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "edit", resource: "*.env", effect: "ask" },
+            ]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const result = yield* runPermissionCommand(
+          registry,
+          "printf a > ordinary.txt; printf b > .env",
+          marker,
+          ["once"],
+        )
+        expect(result.requests).toMatchObject([{ action: "edit", resources: [".env"] }])
       }),
     ))
 
