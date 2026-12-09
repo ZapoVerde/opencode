@@ -349,11 +349,26 @@ const layer = Layer.effect(
         const configuration = yield* configured(input.sessionID, input.agent)
         const base = configuration.policy
         const notice = { agent: configuration.agent, session: configuration.session }
-        if (PermissionPolicy.evaluateAll(base, input.action, input.resources, options) === "deny")
-          return { effect: "deny" as const, policy: base, ...notice }
+        if (PermissionPolicy.evaluateAll(base, input.action, input.resources, options) === "deny") {
+          const rule = denyRule(input.action, input.resources, base, options)
+          return {
+            effect: "deny" as const,
+            policy: base,
+            cause: rule ? ("rule" as const) : ("default" as const),
+            rule,
+            ...notice,
+          }
+        }
         const policy = ManagedPolicy.toolPolicy(statements, input, options)
         if (policy?.effect === "deny")
-          return { effect: "deny" as const, message: policy.message, policy: base, ...notice }
+          return {
+            effect: "deny" as const,
+            message: policy.message,
+            policy: base,
+            cause: "rule" as const,
+            rule: { action: policy.action, resource: policy.resource, effect: "deny" as const },
+            ...notice,
+          }
         const saveDenied = ManagedPolicy.saveDenied(statements, input, options)
         const grants = yield* sessionRules(configuration.session)
         const saved = yield* savedPolicy()
@@ -388,35 +403,71 @@ const layer = Layer.effect(
               ? "rule"
               : "default"
             : "plugin"
+        // The winning allow rule is the proof a request ran. A plugin or a vacuous rule set can allow
+        // without one, which is recorded as no rule rather than inventing a match.
+        const allowing = matched.find((item) => item.rule?.effect === "allow")
+        const allowCause: PermissionLog.Cause = allowing?.rule
+          ? "rule"
+          : input.resources.length === 0
+            ? "default"
+            : "plugin"
         // An allowed request a user grant covered is its own evidence: which rule settled it and which
         // resource needed it. Agent rules are not grants and are never recorded.
-        const covered =
-          effect === "allow" ? matched.find((item) => item.source === "session" || item.source === "saved") : undefined
-        const grant: PermissionLog.Grant | undefined =
+        const covered = matched.find(
+          (item) => (item.source === "session" || item.source === "saved") && item.rule?.effect === "allow",
+        )
+        const coveredGrant: PermissionLog.Grant | undefined =
           covered?.rule && (covered.source === "session" || covered.source === "saved")
             ? { by: covered.source, rule: covered.rule }
             : undefined
-        const detail = {
+        // The ask line only claims a grant when the request it records was allowed by it; a batched ask
+        // can match a saved rule for one resource and still ask for another.
+        const grant = effect === "allow" ? coveredGrant : undefined
+        const askDetail = {
           ...notice,
           cause,
           rule: cause === "rule" ? asking?.rule : undefined,
           asker: asking?.resource ?? covered?.resource ?? input.resources[0],
           grant,
         }
+        const allowDetail = {
+          ...notice,
+          cause: allowCause,
+          rule: allowing?.rule,
+          asker: covered?.resource ?? input.resources[0],
+          grant: coveredGrant,
+        }
+        const denyDetail = (decided: PermissionPolicy.Policy, otherwise: "default" | "plugin" = "default") => {
+          for (const resource of input.resources) {
+            const rule = PermissionPolicy.evaluate(decided, input.action, resource, options)
+            if (rule.effect === "deny") return { ...notice, cause: "rule" as const, rule, asker: resource }
+          }
+          return { ...notice, cause: otherwise, rule: undefined, asker: input.resources[0] }
+        }
         const unattended = yield* Unattended
         if (event.effect !== "deny" && policy?.effect === "ask") {
           if (unattended === undefined)
-            return { effect: "ask" as const, message: event.message, policy: effective, required: true, ...detail }
+            return { effect: "ask" as const, message: event.message, policy: effective, required: true, ...askDetail }
           return {
             effect: "deny" as const,
             message: `Permission ${input.action} needs approval, and nobody is present to give it`,
             policy: effective,
-            ...detail,
+            ...askDetail,
           }
         }
         const save = saveDenied ? undefined : input.save
         if (event.effect !== "ask" || unattended === undefined)
-          return { effect: event.effect, message: event.message, policy: effective, save, ...detail }
+          return {
+            effect: event.effect,
+            message: event.message,
+            policy: effective,
+            save,
+            ...(event.effect === "allow"
+              ? allowDetail
+              : event.effect === "deny"
+                ? denyDetail(effective, effect === "deny" ? "default" : "plugin")
+                : askDetail),
+          }
         // When an evaluate hook downgraded `allow` to `ask`, unattended rules must explicitly allow the request
         // rather than inheriting the pre-hook `allow` from `effective`.
         const settled =
@@ -425,12 +476,12 @@ const layer = Layer.effect(
           (effect === "ask" || input.resources.length > 0) &&
           PermissionPolicy.evaluateAll(settled, input.action, input.resources, options) === "allow"
         )
-          return { effect: "allow" as const, policy: effective, ...detail }
+          return { effect: "allow" as const, policy: effective, ...allowDetail }
         return {
           effect: "deny" as const,
           message: `Permission ${input.action} needs approval, and nobody is present to give it`,
           policy: effective,
-          ...detail,
+          ...askDetail,
         }
       })
 
@@ -472,10 +523,12 @@ const layer = Layer.effect(
       }
     }
 
-    // A request a user grant settled is its own evidence, so record it with the rule and the resource
-    // that used it. An ask has its own record path, and an agent-rule allow leaves nothing to prove.
-    const logUse = (id: ID, input: AssertInput, verdict: Verdict) =>
-      verdict.grant === undefined || verdict.effect !== "allow"
+    // One line per decision. An ask has its own record path in `create`, so this records the outcomes
+    // that never stage a card: an auto-allow, a grant-settled allow, and a denial. Each carries the
+    // deciding rule, cause and scope, so a refused command is findable by session instead of only as
+    // the model-facing error text.
+    const logDecision = (id: ID, input: AssertInput, verdict: Verdict) =>
+      verdict.effect === "ask"
         ? Effect.void
         : Effect.tryPromise(() =>
             PermissionLog.record({
@@ -486,6 +539,13 @@ const layer = Layer.effect(
               agent: verdict.agent ?? "unknown",
               action: input.action,
               resources: input.resources,
+              scope: scope(input, {
+                directory: location.directory,
+                root: location.project.directory,
+              }),
+              outcome: verdict.effect,
+              cause: verdict.cause,
+              rule: verdict.rule,
               asker: verdict.asker,
               grant: verdict.grant,
             }),
@@ -516,6 +576,7 @@ const layer = Layer.effect(
               action: request.action,
               resources: request.resources,
               scope: request.scope,
+              outcome: "ask",
               cause: notice.cause,
               rule: notice.rule,
               asker: notice.asker,
@@ -530,7 +591,7 @@ const layer = Layer.effect(
       const result = yield* evaluateInput(input)
       const value = request(input, result)
       if (result.effect === "ask") yield* create(value, result.agent ?? input.agent, result)
-      else yield* logUse(value.id, input, result)
+      else yield* logDecision(value.id, input, result)
       return { id: value.id, effect: result.effect }
     })
 
@@ -540,9 +601,12 @@ const layer = Layer.effect(
         const result = yield* evaluateInput(input)
         return yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
-            if (result.effect === "deny") return yield* blocked(input, result)
+            if (result.effect === "deny") {
+              yield* logDecision(input.id ?? ID.create(), input, result)
+              return yield* blocked(input, result)
+            }
             if (result.effect === "allow") {
-              yield* logUse(input.id ?? ID.create(), input, result)
+              yield* logDecision(input.id ?? ID.create(), input, result)
               // Already allowed by a rule or a live grant: no scope changes hands, so this is
               // reported as a one-time allow rather than inventing one.
               return { reply: "once" as const }
@@ -572,6 +636,9 @@ const layer = Layer.effect(
     const assertNotDenied = Effect.fn("Permission.assertNotDenied")(function* (input: AssertInput) {
       const result = yield* evaluateInput(input)
       if (result.effect !== "deny") return
+      // Denials are final here; an allow is left to the authoritative `assert`/`ask` that follows, so
+      // a gate that checks and then asks does not record the same decision twice.
+      yield* logDecision(input.id ?? ID.create(), input, result)
       return yield* blocked(input, result)
     })
 
@@ -711,6 +778,21 @@ const layer = Layer.effect(
 // everything but name. Reporting it as the winning rule would hide that no specific rule applied.
 function blanketAsk(rule: Permission.Rule) {
   return rule.effect === "ask" && rule.action === "*" && rule.resource === "*"
+}
+
+// The rule that actually denied `action` on one of `resources`: the effective policy's own last
+// matching deny, so a denial line names the rule a person can change instead of the request text.
+function denyRule(
+  action: string,
+  resources: readonly string[],
+  policy: PermissionPolicy.Policy,
+  options?: PermissionPolicy.EvaluateOptions,
+) {
+  for (const resource of resources) {
+    const rule = PermissionPolicy.evaluate(policy, action, resource, options)
+    if (rule.effect === "deny") return rule
+  }
+  return undefined
 }
 
 // Tools copy optional inputs straight into metadata, nested objects included; undefined values are not JSON

@@ -345,6 +345,112 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("records an auto-allow with the rule that allowed it", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "read", resource: "src/*", effect: "allow" }])
+      const service = yield* Permission.Service
+      yield* service.assert(assertion({ id: Permission.ID.create("per_allow"), resources: ["src/index.ts"] }))
+      // The staging API also returns allow without asking; it is a decision too.
+      yield* service.ask(assertion({ id: Permission.ID.create("per_ask_allow"), resources: ["src/other.ts"] }))
+
+      const entries = yield* Effect.promise(() => PermissionLog.read())
+      const expected = {
+        outcome: "allow",
+        session: "ses_test",
+        agent: "test",
+        action: "read",
+        cause: "rule",
+        rule: { action: "read", resource: "src/*", effect: "allow" },
+      }
+      expect(entries.find((entry) => entry.id === "per_allow")).toMatchObject({
+        ...expected,
+        resources: ["src/index.ts"],
+      })
+      expect(entries.find((entry) => entry.id === "per_ask_allow")).toMatchObject({
+        ...expected,
+        resources: ["src/other.ts"],
+      })
+    }),
+  )
+
+  it.effect("records an allow no rule decided as a plugin decision with no rule", () =>
+    Effect.gen(function* () {
+      yield* setup([])
+      const hooks = yield* PluginHooks.Service
+      const service = yield* Permission.Service
+      yield* hooks.register("permission", "evaluate", (event) =>
+        Effect.sync(() => {
+          event.effect = "allow"
+        }),
+      )
+      yield* service.assert(assertion({ id: Permission.ID.create("per_plugin_allow") }))
+
+      const entry = (yield* Effect.promise(() => PermissionLog.read())).find((item) => item.id === "per_plugin_allow")
+      expect(entry).toMatchObject({ outcome: "allow", cause: "plugin" })
+      expect(entry?.rule).toBeUndefined()
+    }),
+  )
+
+  it.effect("keeps one ask line per decision and attaches the answer to it", () =>
+    Effect.gen(function* () {
+      yield* setup([])
+      const service = yield* Permission.Service
+      const asked = yield* service.ask(assertion({ id: Permission.ID.create("per_ask_once") }))
+      expect(asked).toMatchObject({ effect: "ask" })
+      yield* service.reply({ requestID: asked.id, reply: "once" })
+
+      const entries = (yield* Effect.promise(() => PermissionLog.read())).filter((entry) => entry.id === "per_ask_once")
+      expect(entries).toHaveLength(1)
+      expect(entries[0]).toMatchObject({
+        outcome: "ask",
+        session: "ses_test",
+        action: "read",
+        resources: ["src/index.ts"],
+        cause: "default",
+        reply: { reply: "once" },
+      })
+    }),
+  )
+
+  it.effect("records a denial with the denying rule before the tool sees its error", () =>
+    Effect.gen(function* () {
+      yield* setup([
+        { action: "read", resource: "*.env", effect: "deny" },
+        { action: "shell", resource: "rm -rf *", effect: "deny" },
+      ])
+      const service = yield* Permission.Service
+      const denied = yield* service
+        .assert(assertion({ id: Permission.ID.create("per_deny"), resources: [".env"] }))
+        .pipe(Effect.flip)
+      expect(denied).toBeInstanceOf(Permission.BlockedError)
+      const gated = yield* service
+        .assertNotDenied(
+          assertion({ id: Permission.ID.create("per_gate_deny"), action: "shell", resources: ["rm -rf /"] }),
+        )
+        .pipe(Effect.flip)
+      expect(gated).toBeInstanceOf(Permission.BlockedError)
+
+      const entries = yield* Effect.promise(() => PermissionLog.read())
+      expect(entries.find((entry) => entry.id === "per_deny")).toMatchObject({
+        outcome: "deny",
+        session: "ses_test",
+        agent: "test",
+        action: "read",
+        resources: [".env"],
+        cause: "rule",
+        rule: { action: "read", resource: "*.env", effect: "deny" },
+      })
+      expect(entries.find((entry) => entry.id === "per_gate_deny")).toMatchObject({
+        outcome: "deny",
+        session: "ses_test",
+        action: "shell",
+        resources: ["rm -rf /"],
+        cause: "rule",
+        rule: { action: "shell", resource: "rm -rf *", effect: "deny" },
+      })
+    }),
+  )
+
   it.effect("stages the rule that decided a credential read on the live request", () =>
     Effect.gen(function* () {
       const rules = Agent.Info.default(Agent.ID.make("test")).permissions
@@ -1289,9 +1395,7 @@ describe("Permission", () => {
       const saved = yield* PermissionSaved.Service
       yield* saved.add({ projectID: Project.ID.global, action: "read", resources: ["src/*"] })
       const service = yield* Permission.Service
-      yield* service.assert(
-        assertion({ id: Permission.ID.create("per_saved_use"), resources: ["src/index.ts"] }),
-      )
+      yield* service.assert(assertion({ id: Permission.ID.create("per_saved_use"), resources: ["src/index.ts"] }))
 
       const entries = yield* Effect.promise(() => PermissionLog.read())
       const entry = entries.find((item) => item.id === "per_saved_use")

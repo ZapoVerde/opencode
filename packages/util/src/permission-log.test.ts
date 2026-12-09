@@ -55,6 +55,7 @@ describe("permission log", () => {
           "curl -H 'Authorization: Bearer abc123secret' https://user:hunter2@example.com/x",
           "npm publish " + "0123456789abcdef".repeat(40),
         ],
+        scope: { id: "command", label: "this command", resources: ["curl -H 'Authorization: Bearer abc123secret'"] },
         cause: "default",
       },
       { directory: dir, at: 1 },
@@ -64,6 +65,8 @@ describe("permission log", () => {
     expect(entry?.resources[0]).not.toContain("abc123secret")
     expect(entry?.resources[0]).not.toContain("hunter2")
     expect(entry?.resources[1]).toHaveLength(200)
+    // A scope repeats resource text, so it is redacted under the same rule.
+    expect(entry?.scope?.resources?.[0]).not.toContain("abc123secret")
   })
 
   test("groups a batched ask by the statement that forced it", async () => {
@@ -125,6 +128,7 @@ describe("permission log", () => {
       id,
       cause,
       shape,
+      outcome: "ask",
       ...(reply ? { reply: { at: 100, reply, latency: 100 } } : {}),
     })
 
@@ -143,6 +147,7 @@ describe("permission log", () => {
         shape: "cd",
         asks: 3,
         allowed: 0,
+        denied: 0,
         once: 2,
         session: 0,
         always: 0,
@@ -157,6 +162,7 @@ describe("permission log", () => {
         shape: "docker compose up",
         asks: 1,
         allowed: 0,
+        denied: 0,
         once: 0,
         session: 0,
         always: 0,
@@ -207,5 +213,58 @@ describe("permission log", () => {
       { cause: "default", asks: 1, allowed: 0, unanswered: 1 },
       { cause: "grant", asks: 0, allowed: 1, unanswered: 0 },
     ])
+  })
+
+  test("records an allow and a denial as decisions and normalizes older lines", async () => {
+    const dir = await directory()
+    const file = path.join(dir, "permissions.jsonl")
+    const grant = { by: "saved" as const, rule: { action: "shell", resource: "git *", effect: "allow" } }
+    // Lines written before `outcome` existed: an ask, and a grant that was an allow.
+    await writeFile(
+      file,
+      [
+        JSON.stringify({ type: "request", request: ask(1) }),
+        JSON.stringify({ type: "request", request: { ...ask(2), id: "per_old_grant", grant } }),
+      ].join("\n") + "\n",
+    )
+    const denyRule = { action: "shell", resource: "git push *", effect: "deny" as const }
+    await PermissionLog.record(
+      {
+        id: "per_allow",
+        session: "ses_a",
+        agent: "build",
+        action: "shell",
+        resources: ["ls -la"],
+        outcome: "allow",
+        cause: "rule",
+        rule: { action: "shell", resource: "ls *", effect: "allow" },
+      },
+      { directory: dir, at: 3 },
+    )
+    await PermissionLog.record(
+      {
+        id: "per_deny",
+        session: "ses_a",
+        agent: "build",
+        action: "shell",
+        resources: ["git push origin"],
+        outcome: "deny",
+        cause: "rule",
+        rule: denyRule,
+      },
+      { directory: dir, at: 4 },
+    )
+
+    const entries = await PermissionLog.read({ directory: dir })
+    expect(entries.map((entry) => [entry.id, entry.outcome])).toEqual([
+      ["per_1", "ask"],
+      ["per_old_grant", "allow"],
+      ["per_allow", "allow"],
+      ["per_deny", "deny"],
+    ])
+    expect(entries.find((entry) => entry.id === "per_deny")).toMatchObject({ session: "ses_a", rule: denyRule })
+    // A decision never advances the repeat count that decides when an ask can offer a session scope.
+    expect(entries.map((entry) => entry.repeat)).toEqual([0, 0, 0, 1])
+    expect(PermissionLog.summarize(entries).reduce((sum, row) => sum + row.denied, 0)).toBe(1)
   })
 })

@@ -14,6 +14,12 @@ const resourceLimit = 200
 /** Why the engine asked instead of allowing the request. */
 export type Cause = "default" | "rule" | "plugin"
 
+/**
+ * The decision a line records: an auto-allow, the ask prompt, or a denial. Absent from lines written
+ * before it existed; those read as an allow when they carry a grant and as an ask otherwise.
+ */
+export type Outcome = "allow" | "ask" | "deny"
+
 /** How a request was allowed without asking. */
 export type GrantSource = "session" | "saved"
 
@@ -39,7 +45,14 @@ export type Request = {
   readonly agent: string
   readonly action: string
   readonly resources: readonly string[]
-  readonly scope?: { readonly id: string; readonly label: string }
+  readonly scope?: {
+    readonly id: string
+    readonly label: string
+    /** The resources a session grant would cover. Optional because older lines may omit them. */
+    readonly resources?: readonly string[]
+  }
+  /** The decision this line records. Absent in older lines, which `read` normalizes. */
+  readonly outcome?: Outcome
   /** Why the engine asked. Absent when a grant allowed the request without asking. */
   readonly cause?: Cause
   /** The rule that asked, or the rule the plugin replaced. Absent when no rule matched. */
@@ -61,7 +74,8 @@ export type Reply = {
   readonly latency: number
 }
 
-export type Entry = Request & { readonly reply?: Reply }
+/** A stored line, with its outcome normalized so a reader never has to infer it. */
+export type Entry = Request & { readonly outcome: Outcome; readonly reply?: Reply }
 
 type Line =
   | { readonly type: "request"; readonly request: Request }
@@ -85,9 +99,9 @@ export function file(directory = Global.Path.data) {
 }
 
 /**
- * Record a permission decision: an ask, or a request a grant allowed without asking. Resources are
- * redacted and truncated before they reach the file, so a command that carries a token does not leave
- * one behind. Logging never decides the permission: callers ignore a failure here.
+ * Record a permission decision: an ask, an auto-allow, or a denial. Resources are redacted and
+ * truncated before they reach the file, so a command that carries a token does not leave one behind.
+ * Logging never decides the permission: callers ignore a failure here.
  */
 export async function record(input: Omit<Request, "at" | "shape" | "repeat">, options: Options = {}) {
   const directory = options.directory ?? Global.Path.data
@@ -95,20 +109,32 @@ export async function record(input: Omit<Request, "at" | "shape" | "repeat">, op
   await state.loaded
   const resources = input.resources.map((resource) => redactSecrets(resource).slice(0, resourceLimit))
   const asker = redactSecrets(input.asker ?? resources[0] ?? "").slice(0, resourceLimit)
+  // A scope repeats the resource text, so it gets the same redaction and cap as the request.
+  const scope = input.scope
+    ? {
+        ...input.scope,
+        ...(input.scope.resources
+          ? {
+              resources: input.scope.resources.map((resource) => redactSecrets(resource).slice(0, resourceLimit)),
+            }
+          : {}),
+      }
+    : undefined
   const shape = shapeOf(input.action, asker)
   const key = repeatKey(input.session, input.action, shape)
   const request: Request = {
     ...input,
     resources,
     asker,
+    scope,
     at: options.at ?? Date.now(),
     shape,
     repeat: state.repeats.get(key) ?? 0,
   }
   state.requests.push(request)
-  // A grant use is not an ask, so it must not advance the count that decides when a repeat
-  // can offer its exact command as a session scope.
-  if (!request.grant) state.repeats.set(key, request.repeat + 1)
+  // Only an ask advances the count that decides when a repeat can offer its exact command as a
+  // session scope. A grant use and an auto-allow or denial are decisions, not asks.
+  if (outcomeOf(request) === "ask") state.repeats.set(key, request.repeat + 1)
   state.appends += 1
   await enqueue(directory, async () => {
     await mkdir(directory, { recursive: true })
@@ -130,7 +156,10 @@ export async function reply(input: { readonly id: string; readonly reply: string
   state.appends += 1
   await enqueue(directory, async () => {
     await mkdir(directory, { recursive: true })
-    await appendFile(file(directory), JSON.stringify({ type: "reply", id: input.id, reply: value } satisfies Line) + "\n")
+    await appendFile(
+      file(directory),
+      JSON.stringify({ type: "reply", id: input.id, reply: value } satisfies Line) + "\n",
+    )
   })
 }
 
@@ -140,7 +169,7 @@ export async function read(options: { readonly directory?: string } = {}): Promi
   const state = current(directory)
   await state.loaded
   return state.requests
-    .map((request) => ({ ...request, reply: state.replies.get(request.id) }))
+    .map((request) => ({ ...request, outcome: outcomeOf(request), reply: state.replies.get(request.id) }))
     .sort((left, right) => left.at - right.at)
 }
 
@@ -152,6 +181,7 @@ export type Summary = {
   readonly shape: string
   readonly asks: number
   readonly allowed: number
+  readonly denied: number
   readonly once: number
   readonly session: number
   readonly always: number
@@ -174,6 +204,7 @@ export function summarize(entries: ReadonlyArray<Entry>): Summary[] {
       shape: entry.shape,
       asks: 0,
       allowed: 0,
+      denied: 0,
       once: 0,
       session: 0,
       always: 0,
@@ -183,16 +214,17 @@ export function summarize(entries: ReadonlyArray<Entry>): Summary[] {
       total: 0,
     }
     const asked = entry.reply?.reply
-    const granted = entry.grant !== undefined
+    const outcome = entry.outcome ?? (entry.grant ? "allow" : "ask")
     groups.set(key, {
       ...row,
-      asks: row.asks + (granted ? 0 : 1),
-      allowed: row.allowed + (granted ? 1 : 0),
+      asks: row.asks + (outcome === "ask" ? 1 : 0),
+      allowed: row.allowed + (outcome === "allow" ? 1 : 0),
+      denied: row.denied + (outcome === "deny" ? 1 : 0),
       once: row.once + (asked === "once" ? 1 : 0),
       session: row.session + (asked === "session" ? 1 : 0),
       always: row.always + (asked === "always" ? 1 : 0),
       reject: row.reject + (asked === "reject" ? 1 : 0),
-      unanswered: row.unanswered + (!granted && !entry.reply ? 1 : 0),
+      unanswered: row.unanswered + (outcome === "ask" && !entry.reply ? 1 : 0),
       latency: row.latency + (entry.reply?.latency ?? 0),
       total: row.total + (entry.reply ? 1 : 0),
     })
@@ -218,7 +250,7 @@ async function load(directory: string, state: State) {
     if (!parsed) continue
     if (parsed.type === "request") {
       state.requests.push(parsed.request)
-      if (parsed.request.grant) continue
+      if (outcomeOf(parsed.request) !== "ask") continue
       const key = repeatKey(parsed.request.session, parsed.request.action, parsed.request.shape)
       state.repeats.set(key, (state.repeats.get(key) ?? 0) + 1)
     } else state.replies.set(parsed.id, parsed.reply)
@@ -271,10 +303,15 @@ async function compact(directory: string, state: State) {
 function rebuild(state: State) {
   state.repeats.clear()
   for (const request of state.requests) {
-    if (request.grant) continue
+    if (outcomeOf(request) !== "ask") continue
     const key = repeatKey(request.session, request.action, request.shape)
     state.repeats.set(key, (state.repeats.get(key) ?? 0) + 1)
   }
+}
+
+/** The decision a line records. Older lines have no outcome: a grant use was an allow, the rest asks. */
+export function outcomeOf(request: Pick<Request, "outcome" | "grant">): Outcome {
+  return request.outcome ?? (request.grant ? "allow" : "ask")
 }
 
 function repeatKey(session: string, action: string, shape: string) {
