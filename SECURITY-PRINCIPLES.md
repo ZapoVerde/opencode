@@ -118,12 +118,19 @@ The chosen posture for the operations identified so far. This is policy, not a r
 
 These are violations of the principles, not principles. Each is a ticket; the principles are not softened to match.
 
-- `tick_6bb49b23d4274ab88218` — the governed agent can write the OC policy/config, the door's grant seed/state/audit, and the plugin source, and restart to apply it.
-- `tick_1c6a686aa7624a668ae7` — `compose_build` and `compose_run` still trust a caller-writable compose file.
-- `tick_eeb50754fff6491285f6` — OC permission decisions still use command text and a second risk classifier.
+- `tick_402504233dc0410aa3a2` — the OC server still runs from agent-writable source; a self-restart can apply a rewrite. The door remains the boundary; OC’s own permissions are advisory until the server is pinned or its source is read-only.
+- `tick_cbaa974c8ae243ecb14b` — `compose_recreate` is red but its approval is not digest-bound; it obeys whatever file is on disk at execution.
 - `tick_f0107c111a444bd0a28b` — the deploy needs a terminal because key and socket work are coupled.
 - `tick_5c44797ce3bf42059bd1` — the door holds the daemon socket for compose; the gate is defence in depth, not the only holder.
-- `tick_4fc25c36593b4dd1b29f` — bootstrap grants re-seed with a fresh expiry on every boot.
+
+## Presenting a Red Action
+
+A red action is only a control if the person can answer it. When one is required:
+
+- Put the approval URL in the message as a **normal clickable link**, not a code block and not a bare paste. A link that has to be copied is a link that gets missed.
+- Say in one sentence what it authorizes and what will change. The link answers the action; the sentence tells the person what they are answering.
+- The call waits for the click. If the challenge expires, offer a fresh link and say plainly that nothing ran. Never imply the action happened before it did.
+- A grant is capability, not approval. When someone asks “do you have a grant?”, the answer is yes for the verb and no for the red action; the click is still required.
 
 ## Maintaining This Document
 
