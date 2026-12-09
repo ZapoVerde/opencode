@@ -118,6 +118,7 @@ The chosen posture for the operations identified so far. This is policy, not a r
 
 These are violations of the principles, not principles. Each is a ticket; the principles are not softened to match.
 
+- `tick_8a329d211a8f46e18299` — permission decisions are not fully auditable: `permissions.jsonl` records only asks, so an auto-allow or a policy denial leaves no rule, cause, or scope behind.
 - `tick_402504233dc0410aa3a2` — the OC server still runs from agent-writable source; a self-restart can apply a rewrite. The door remains the boundary; OC’s own permissions are advisory until the server is pinned or its source is read-only.
 - `tick_cbaa974c8ae243ecb14b` — `compose_recreate` is red but its approval is not digest-bound; it obeys whatever file is on disk at execution.
 - `tick_f0107c111a444bd0a28b` — the deploy needs a terminal because key and socket work are coupled.
