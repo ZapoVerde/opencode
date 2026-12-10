@@ -1,0 +1,1106 @@
+{
+ "$schema": "https://opencode.ai/config.json",
+ "model": "commandcode/deepseek/deepseek-v4.1-flash",
+ "default_agent": "build",
+ "plugins": [
+  {
+   "package": "/config/workspace/opencode2-usage"
+  },
+  {
+   "package": "/config/workspace/opencode2-tickets"
+  },
+  {
+   "package": "/config/workspace/opencode2-pc-door"
+  }
+ ],
+ "providers": {
+  "commandcode": {
+   "name": "Command Code",
+   "package": "@opencode/ai/providers/openai-compatible",
+   "settings": {
+    "baseURL": "https://api.commandcode.ai/provider/v1"
+   },
+   "headers": {
+    "x-cmd-zdr": "1"
+   },
+   "models": {
+    "deepseek/deepseek-v4.1-flash": {
+     "name": "DeepSeek V4.1 Flash",
+     "limit": {
+      "context": 1000000
+     }
+    },
+    "deepseek/deepseek-v4.1-flash-fast": {
+     "name": "DeepSeek V4.1 Flash Fast",
+     "limit": {
+      "context": 1000000
+     }
+    },
+    "gpt-6.1-sol": {
+     "name": "GPT-6.1 Sol",
+     "limit": {
+      "context": 1050000
+     }
+    },
+    "gpt-6-astra": {
+     "name": "GPT-6 Astra",
+     "limit": {
+      "context": 1050000
+     }
+    },
+    "gpt-5.3-codex": {
+     "name": "GPT-5.3 Codex",
+     "limit": {
+      "context": 400000
+     }
+    },
+    "moonshotai/Kimi-K3": {
+     "name": "Kimi K3",
+     "limit": {
+      "context": 1000000
+     }
+    },
+    "zai-org/GLM-5.3": {
+     "name": "GLM-5.3",
+     "limit": {
+      "context": 1000000
+     }
+    },
+    "Qwen/Qwen3.8-Max": {
+     "name": "Qwen 3.8 Max",
+     "limit": {
+      "context": 1000000
+     }
+    },
+    "google/gemini-4-argon": {
+     "name": "Gemini 4 Argon",
+     "limit": {
+      "context": 1000000
+     }
+    },
+    "minimax/minimax-m3.1-flash": {
+     "name": "MiniMax M3.1 Flash",
+     "limit": {
+      "context": 1000000
+     }
+    },
+    "xai/grok-4.7": {
+     "name": "Grok 4.7",
+     "limit": {
+      "context": 500000
+     }
+    }
+   }
+  },
+  "opendesign": {
+   "name": "OpenDesign Cloud",
+   "package": "@opencode/ai/providers/openai-compatible",
+   "env": [
+    "OPENDESIGN_API_KEY"
+   ],
+   "settings": {
+    "baseURL": "https://amr-link.open-design.ai/v1"
+   },
+   "models": {
+    "claude-haiku-5.5": {
+     "name": "Claude Haiku 5.5",
+     "capabilities": {
+      "input": [
+       "text",
+       "image",
+       "pdf"
+      ],
+      "output": [
+       "text"
+      ]
+     },
+     "limit": {
+      "context": 1000000,
+      "input": 228000,
+      "output": 128000
+     },
+     "cost": {
+      "input": 0.1,
+      "output": 0.5,
+      "cache": {
+       "read": 0.01,
+       "write": 0.125
+      }
+     }
+    },
+    "deepseek-v4-flash": {
+     "name": "DeepSeek V4 Flash",
+     "capabilities": {
+      "input": [
+       "text"
+      ],
+      "output": [
+       "text"
+      ]
+     },
+     "limit": {
+      "context": 1048000,
+      "input": 232000,
+      "output": 32000
+     },
+     "cost": {
+      "input": 0.15,
+      "output": 0.6,
+      "cache": {
+       "read": 0.003,
+       "write": 0
+      }
+     }
+    },
+    "deepseek-v4-flash-vision-exp": {
+     "name": "DeepSeek V4 Flash Vision (exp)",
+     "capabilities": {
+      "input": [
+       "text",
+       "image"
+      ],
+      "output": [
+       "text"
+      ]
+     },
+     "limit": {
+      "context": 1048000,
+      "input": 232000,
+      "output": 32000
+     },
+     "cost": {
+      "input": 0.15,
+      "output": 0.6,
+      "cache": {
+       "read": 0.003,
+       "write": 0
+      }
+     }
+    },
+    "deepseek-v4-pro": {
+     "name": "DeepSeek V4 Pro",
+     "capabilities": {
+      "input": [
+       "text"
+      ],
+      "output": [
+       "text"
+      ]
+     },
+     "limit": {
+      "context": 1048000,
+      "input": 328000,
+      "output": 128000
+     },
+     "cost": {
+      "input": 0.66,
+      "output": 1.98,
+      "cache": {
+       "read": 0.022,
+       "write": 0
+      }
+     }
+    },
+    "deepseek-v4.1-flash": {
+     "name": "DeepSeek V4.1 Flash",
+     "capabilities": {
+      "input": [
+       "text",
+       "image"
+      ],
+      "output": [
+       "text"
+      ]
+     },
+     "limit": {
+      "context": 1048000,
+      "input": 1000000,
+      "output": 128000
+     },
+     "cost": {
+      "input": 0.15,
+      "output": 0.6,
+      "cache": {
+       "read": 0.003,
+       "write": 0
+      }
+     }
+    },
+    "glm-5.3-flash": {
+     "name": "GLM-5.3 Flash",
+     "capabilities": {
+      "input": [
+       "text",
+       "image",
+       "video"
+      ],
+      "output": [
+       "text"
+      ]
+     },
+     "limit": {
+      "context": 1048000,
+      "input": 232000,
+      "output": 32000
+     },
+     "cost": {
+      "input": 0.11952,
+      "output": 0.41831,
+      "cache": {
+       "read": 0.03,
+       "write": 0
+      }
+     }
+    },
+    "glm-5.3-flashx": {
+     "name": "GLM-5.3 Flash-X",
+     "capabilities": {
+      "input": [
+       "text",
+       "image",
+       "pdf",
+       "video"
+      ],
+      "output": [
+       "text"
+      ]
+     },
+     "limit": {
+      "context": 1000000,
+      "input": 232000,
+      "output": 32000
+     },
+     "cost": {
+      "input": 0.29879,
+      "output": 1.04577,
+      "cache": {
+       "read": 0.09,
+       "write": 0
+      }
+     }
+    },
+    "gpt-6-luna": {
+     "name": "GPT-6 Luna",
+     "capabilities": {
+      "input": [
+       "text",
+       "image",
+       "pdf"
+      ],
+      "output": [
+       "text"
+      ]
+     },
+     "limit": {
+      "context": 1050000,
+      "input": 400000,
+      "output": 128000
+     },
+     "cost": {
+      "input": 0.1,
+      "output": 0.5,
+      "cache": {
+       "read": 0.01,
+       "write": 0.125
+      }
+     }
+    },
+    "hy4-preview": {
+     "name": "HY4 Preview",
+     "capabilities": {
+      "input": [
+       "text"
+      ],
+      "output": [
+       "text"
+      ]
+     },
+     "limit": {
+      "context": 1048000,
+      "input": 232000,
+      "output": 32000
+     },
+     "cost": {
+      "input": 0.834,
+      "output": 2.501,
+      "cache": {
+       "read": 0.042,
+       "write": 0
+      }
+     }
+    },
+    "kimi-k2.7-code": {
+     "name": "Kimi K2.7 Code",
+     "capabilities": {
+      "input": [
+       "text",
+       "image"
+      ],
+      "output": [
+       "text"
+      ]
+     },
+     "limit": {
+      "context": 262000,
+      "input": 262000,
+      "output": 32000
+     },
+     "cost": {
+      "input": 0.95,
+      "output": 4,
+      "cache": {
+       "read": 0.15,
+       "write": 0
+      }
+     }
+    },
+    "mimo-v2.6-flash": {
+     "name": "MiMo V2.6 Flash",
+     "capabilities": {
+      "input": [
+       "text",
+       "image",
+       "audio",
+       "video"
+      ],
+      "output": [
+       "text"
+      ]
+     },
+     "limit": {
+      "context": 1048000,
+      "input": 232000,
+      "output": 32000
+     },
+     "cost": {
+      "input": 0.14,
+      "output": 0.28,
+      "cache": {
+       "read": 0.0028,
+       "write": 0
+      }
+     }
+    },
+    "mimo-v2.6-pro": {
+     "name": "MiMo V2.6 Pro",
+     "capabilities": {
+      "input": [
+       "text",
+       "image",
+       "audio",
+       "video"
+      ],
+      "output": [
+       "text"
+      ]
+     },
+     "limit": {
+      "context": 1048000,
+      "input": 232000,
+      "output": 32000
+     },
+     "cost": {
+      "input": 0.435,
+      "output": 0.87,
+      "cache": {
+       "read": 0.0036,
+       "write": 0
+      }
+     }
+    },
+    "minimax-m3.1-flash": {
+     "name": "MiniMax M3.1 Flash",
+     "capabilities": {
+      "input": [
+       "text",
+       "image",
+       "video"
+      ],
+      "output": [
+       "text"
+      ]
+     },
+     "limit": {
+      "context": 1000000,
+      "input": 232000
+     },
+     "cost": {
+      "input": 0.15,
+      "output": 0.6,
+      "cache": {
+       "read": 0.015,
+       "write": 0
+      }
+     }
+    }
+   }
+  }
+ },
+ "permissions": [
+  {
+   "action": "*",
+   "resource": "*",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "dd *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "truncate *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "mkfs*",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "shutdown *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "reboot *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "poweroff *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "systemctl *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "git push --force*",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "git push -f*",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "git reset --hard*",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "git clean *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "docker rm *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "docker rmi *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "docker volume rm*",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "docker system prune*",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "docker compose down -v*",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "docker compose down --volumes*",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "npm publish *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "npm unpublish *",
+   "effect": "ask"
+  },
+  {
+   "action": "read",
+   "resource": "*.env",
+   "effect": "ask"
+  },
+  {
+   "action": "read",
+   "resource": "*.env.*",
+   "effect": "ask"
+  },
+  {
+   "action": "read",
+   "resource": "*.credentials.yaml",
+   "effect": "ask"
+  },
+  {
+   "action": "read",
+   "resource": "*.panel-password",
+   "effect": "ask"
+  },
+  {
+   "action": "read",
+   "resource": "*.pem",
+   "effect": "ask"
+  },
+  {
+   "action": "read",
+   "resource": "*.key",
+   "effect": "ask"
+  },
+  {
+   "action": "read",
+   "resource": "*.age",
+   "effect": "ask"
+  },
+  {
+   "action": "edit",
+   "resource": "*.credentials.yaml",
+   "effect": "ask"
+  },
+  {
+   "action": "edit",
+   "resource": "*.enc.env",
+   "effect": "ask"
+  },
+  {
+   "action": "read",
+   "resource": "*.env.example",
+   "effect": "allow"
+  },
+  {
+   "action": "read",
+   "resource": "*.env.sample",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "env",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "printenv *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "cat /proc/*/environ*",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "cat /proc/self/environ*",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "sudo *",
+   "effect": "deny"
+  },
+  {
+   "action": "shell",
+   "resource": "su *",
+   "effect": "deny"
+  },
+  {
+   "action": "shell",
+   "resource": "doas *",
+   "effect": "deny"
+  },
+  {
+   "action": "edit",
+   "resource": "*.env",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "git push *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "git push",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "git -C * push *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "git -c * push *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "git send-pack *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "gh *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "*--no-verify*",
+   "effect": "deny"
+  },
+  {
+   "action": "shell",
+   "resource": "git push *--delete*",
+   "effect": "deny"
+  },
+  {
+   "action": "shell",
+   "resource": "git -C * push *--delete*",
+   "effect": "deny"
+  },
+  {
+   "action": "shell",
+   "resource": "git -c * push *--delete*",
+   "effect": "deny"
+  },
+  {
+   "action": "shell",
+   "resource": "git push *--mirror*",
+   "effect": "deny"
+  },
+  {
+   "action": "shell",
+   "resource": "git -C * push *--mirror*",
+   "effect": "deny"
+  },
+  {
+   "action": "shell",
+   "resource": "git -c * push *--mirror*",
+   "effect": "deny"
+  },
+  {
+   "action": "shell",
+   "resource": "git push *--all*",
+   "effect": "deny"
+  },
+  {
+   "action": "shell",
+   "resource": "git -C * push *--all*",
+   "effect": "deny"
+  },
+  {
+   "action": "shell",
+   "resource": "git -c * push *--all*",
+   "effect": "deny"
+  },
+  {
+   "action": "shell",
+   "resource": "git push *--tags*",
+   "effect": "deny"
+  },
+  {
+   "action": "shell",
+   "resource": "git -C * push *--tags*",
+   "effect": "deny"
+  },
+  {
+   "action": "shell",
+   "resource": "git -c * push *--tags*",
+   "effect": "deny"
+  },
+  {
+   "action": "shell",
+   "resource": "*push * :*",
+   "effect": "deny"
+  },
+  {
+   "action": "shell",
+   "resource": "gh auth status",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "gh auth status *",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "gh status",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "gh repo view *",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "gh repo list *",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "gh pr view *",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "gh pr list *",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "gh pr diff *",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "gh pr checks *",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "gh issue view *",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "gh issue list *",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "gh release view *",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "gh release list *",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "gh workflow list *",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "gh run list *",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "gh run view *",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "gh search *",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "dd *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "truncate *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "mkfs*",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "shutdown *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "reboot *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "poweroff *",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "systemctl *",
+   "effect": "ask"
+  },
+  {
+   "action": "edit",
+   "resource": "*env.*",
+   "effect": "ask"
+  },
+  {
+   "action": "write",
+   "resource": "*.env",
+   "effect": "ask"
+  },
+  {
+   "action": "write",
+   "resource": "*env.*",
+   "effect": "ask"
+  },
+  {
+   "action": "patch",
+   "resource": "*.env",
+   "effect": "ask"
+  },
+  {
+   "action": "patch",
+   "resource": "*env.*",
+   "effect": "ask"
+  },
+  {
+   "action": "read",
+   "resource": ".env",
+   "effect": "allow"
+  },
+  {
+   "action": "delete",
+   "resource": "*",
+   "effect": "ask"
+  },
+  {
+   "action": "delete",
+   "resource": "/tmp/opencode",
+   "effect": "allow"
+  },
+  {
+   "action": "delete",
+   "resource": "/tmp/opencode/*",
+   "effect": "allow"
+  },
+  {
+   "action": "read",
+   "resource": "*/.env",
+   "effect": "allow"
+  },
+  {
+   "action": "read",
+   "resource": "*.enc.env",
+   "effect": "allow"
+  },
+  {
+   "action": "read",
+   "resource": "*.secrets",
+   "effect": "ask"
+  },
+  {
+   "action": "read",
+   "resource": "*.secrets/*",
+   "effect": "ask"
+  },
+  {
+   "action": "edit",
+   "resource": "*.secrets",
+   "effect": "ask"
+  },
+  {
+   "action": "edit",
+   "resource": "*.secrets/*",
+   "effect": "ask"
+  },
+  {
+   "action": "write",
+   "resource": "*.secrets",
+   "effect": "ask"
+  },
+  {
+   "action": "write",
+   "resource": "*.secrets/*",
+   "effect": "ask"
+  },
+  {
+   "action": "patch",
+   "resource": "*.secrets",
+   "effect": "ask"
+  },
+  {
+   "action": "patch",
+   "resource": "*.secrets/*",
+   "effect": "ask"
+  },
+  {
+   "action": "shell",
+   "resource": "gh repo clone *",
+   "effect": "allow"
+  },
+  {
+   "action": "shell",
+   "resource": "gh run watch *",
+   "effect": "allow"
+  },
+  {
+   "action": "delete",
+   "resource": "/config/workspace/stacks/release-*",
+   "effect": "allow"
+  },
+  {
+   "action": "delete",
+   "resource": "/config/workspace/stacks/baseline-proof*",
+   "effect": "allow"
+  },
+  {
+   "action": "delete",
+   "resource": "/config/workspace/stacks/coldstart*",
+   "effect": "allow"
+  },
+  {
+   "action": "delete",
+   "resource": "/config/workspace/stacks/dibmigrate*",
+   "effect": "allow"
+  },
+  {
+   "action": "delete",
+   "resource": "*node_modules*",
+   "effect": "allow"
+  },
+  {
+   "action": "delete",
+   "resource": "*.tmp",
+   "effect": "allow"
+  }
+ ],
+ "agents": {
+  "plan": {
+   "permissions": [
+    {
+     "action": "edit",
+     "resource": "*",
+     "effect": "deny"
+    },
+    {
+     "action": "edit",
+     "resource": "~/.opencode/plan/*",
+     "effect": "allow"
+    }
+   ]
+  },
+  "explore": {
+   "permissions": [
+    {
+     "action": "edit",
+     "resource": "*",
+     "effect": "deny"
+    }
+   ]
+  },
+  "general": {
+   "permissions": [
+    {
+     "action": "shell",
+     "resource": "git push *",
+     "effect": "deny"
+    },
+    {
+     "action": "shell",
+     "resource": "git push",
+     "effect": "deny"
+    },
+    {
+     "action": "shell",
+     "resource": "git -C * push *",
+     "effect": "deny"
+    },
+    {
+     "action": "shell",
+     "resource": "git -c * push *",
+     "effect": "deny"
+    },
+    {
+     "action": "shell",
+     "resource": "git send-pack *",
+     "effect": "deny"
+    },
+    {
+     "action": "shell",
+     "resource": "gh *",
+     "effect": "deny"
+    },
+    {
+     "action": "shell",
+     "resource": "docker compose up *",
+     "effect": "deny"
+    },
+    {
+     "action": "shell",
+     "resource": "docker exec *",
+     "effect": "deny"
+    },
+    {
+     "action": "shell",
+     "resource": "*bigbrain-deploy*",
+     "effect": "deny"
+    },
+    {
+     "action": "shell",
+     "resource": "*deploy.sh*",
+     "effect": "deny"
+    },
+    {
+     "action": "shell",
+     "resource": "bun run deploy*",
+     "effect": "deny"
+    },
+    {
+     "action": "shell",
+     "resource": "npm run deploy*",
+     "effect": "deny"
+    },
+    {
+     "action": "shell",
+     "resource": "pnpm run deploy*",
+     "effect": "deny"
+    }
+   ],
+   "remit": "Handles one delegated block of Build's work inside this project. Can edit files and run local tools, but cannot push or deploy, and asks before reading secrets."
+  },
+  "build": {
+   "description": "Authors, verifies, deploys, and pushes.",
+   "remit": "Authors and verifies code in this workspace: reads and edits files, runs local tools and tests, installs packages, inspects data through a project's door, deploys and pushes finished work when the person asks, and researches the web and other repositories when a task needs it.",
+   "permissions": [
+    {
+     "action": "shell",
+     "resource": "gh repo create *",
+     "effect": "allow"
+    },
+    {
+     "action": "shell",
+     "resource": "gh repo edit *",
+     "effect": "allow"
+    }
+   ]
+  }
+ },
+ "mcp": {
+  "servers": {}
+ },
+ "update": "disable"
+}

@@ -1,0 +1,1248 @@
+diff --git a/src/operations.ts b/src/operations.ts
+index c7690ab..b748231 100644
+--- a/src/operations.ts
++++ b/src/operations.ts
+@@ -154,8 +154,11 @@ export function createOperations(options: OperationOptions) {
+     subject?: string
+     authority?: Authority
+     meta?: Record<string, string | number | boolean>
++    /** Use an id chosen before the work was requested (an approval names its operation at stage
++     *  time, so the caller can ask for the result before the click). Absent: generate one. */
++    opID?: string
+   }): string {
+-    const op_id = "op_" + randomUUID().replace(/-/g, "").slice(0, 20)
++    const op_id = input.opID ?? "op_" + randomUUID().replace(/-/g, "").slice(0, 20)
+     append({
+       phase: "start",
+       op_id,
+@@ -242,7 +245,9 @@ export function createOperations(options: OperationOptions) {
+         ...(begin.authority ? { authority: begin.authority } : {}),
+         started_at: begin.at,
+         ...(end ? { finished_at: end.at, outcome: end.outcome } : {}),
+-        ...(begin.meta ? { meta: begin.meta } : {}),
++        // The end line may add result metadata (a container name, a build summary) the start could not
++        // know; merge it over the start's keys rather than dropping it from the joined view.
++        ...(begin.meta || end?.meta ? { meta: { ...begin.meta, ...end?.meta } } : {}),
+         ...(end?.detail ? { detail: end.detail } : {}),
+         ...(end?.before ? { before: end.before } : {}),
+         ...(end?.after ? { after: end.after } : {}),
+@@ -310,7 +315,12 @@ export function createOperations(options: OperationOptions) {
+     return read().filter((op) => op.interrupted)
+   }
+ 
+-  return { start, finish, read, tail, summarise, byAuthority, interrupted }
++  /** One joined operation by id. The read behind `GET /v1/operations/:id`, scoped by its caller. */
++  function get(id: string): Operation | undefined {
++    return read().find((op) => op.op_id === id)
++  }
++
++  return { start, finish, read, tail, summarise, byAuthority, interrupted, get }
+ }
+ 
+ export type Operations = ReturnType<typeof createOperations>
+diff --git a/src/page.ts b/src/page.ts
+index 5c94d08..ef0fcba 100644
+--- a/src/page.ts
++++ b/src/page.ts
+@@ -81,7 +81,15 @@ const describe = (slip: Slip): { title: string; detail: string; risk: "low" | "m
+   }
+ }
+ 
+-export function approvalPage(slip: Slip, options: { origin: string; justApproved?: boolean } = { origin: "" }): string {
++export function approvalPage(
++  slip: Slip,
++  options: {
++    origin: string
++    justApproved?: boolean
++    /** What the door did when the click executed a one-shot approval. Absent for a lease. */
++    execution?: { ok: true; operation_id?: string } | { ok: false; reason: string }
++  } = { origin: "" },
++): string {
+   const action = describe(slip)
+   const expires = new Date(slip.expires_at)
+   const remaining = Math.max(0, Math.round((expires.getTime() - Date.now()) / 1000))
+@@ -90,16 +98,22 @@ export function approvalPage(slip: Slip, options: { origin: string; justApproved
+   const nonce = escape(slip.nonce ?? "")
+ 
+   // The three states a link can be in, and each has to read correctly. A confirmation that looks
+-  // like a refusal is worse than no confirmation: it makes a working approval look broken.
+-  const settled = options.justApproved
+-    ? "Approved — close this window"
+-    : slip.status === "pending"
+-      ? undefined
+-      : slip.status === "approved" || slip.status === "spent"
+-        ? "This was already approved. If the action has not run, ask for it again."
+-        : slip.status === "expired"
+-          ? "This link expired before it was answered. Ask for the action again to get a fresh link."
+-          : `This request was ${slip.status}.`
++  // like a refusal is worse than no confirmation: it makes a working approval look broken. And the
++  // confirmation must never claim the action succeeded — only that the door has started it.
++  const refused = options.justApproved && options.execution && !options.execution.ok
++  const settled = refused
++    ? `The door did not run this: ${options.execution && !options.execution.ok ? options.execution.reason.replace(/-/g, " ") : "refused"}. Nothing was executed.`
++    : options.justApproved
++      ? options.execution?.ok
++        ? `Approved; the door is running it${options.execution.operation_id ? ` (${options.execution.operation_id})` : ""}. You can close this window.`
++        : "Approved; you can close this window."
++      : slip.status === "pending"
++        ? undefined
++        : slip.status === "approved" || slip.status === "spent"
++          ? "This was already approved. If the action has not run, ask for it again."
++          : slip.status === "expired"
++            ? "This link expired before it was answered. Ask for the action again to get a fresh link."
++            : `This request was ${slip.status}.`
+ 
+ 
+   return `<!doctype html>
+@@ -163,7 +177,7 @@ export function approvalPage(slip: Slip, options: { origin: string; justApproved
+   ${
+     settled
+       ? options.justApproved
+-        ? `<button class="settled" data-tone="ok" type="button" onclick="window.close();return false">${escape(settled)}</button>`
++        ? `<button class="settled" data-tone="${refused ? "muted" : "ok"}" type="button" onclick="window.close();return false">${escape(settled)}</button>`
+         : `<div class="settled" data-tone="muted">${escape(settled)}</div>`
+       : `<form method="POST" action="/v1/approve">
+     <input type="hidden" name="nonce" value="${nonce}">
+diff --git a/src/server.ts b/src/server.ts
+index c863cb9..f0a54e0 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -37,9 +37,9 @@ import { createHash } from "node:crypto"
+ 
+ import { VERBS, tierFor, type VerbName } from "./verbs.js"
+ import type { Grant, Grants } from "./grants.js"
+-import type { Operations } from "./operations.js"
++import type { Authority, Operations } from "./operations.js"
+ import type { Handlers } from "./handlers.js"
+-import type { Slips } from "./slips.js"
++import { SlipError, type Slip, type Slips } from "./slips.js"
+ import type { Access } from "./access.js"
+ import { approvalPage, approvalNotFound } from "./page.js"
+ import { adminPage, adminSignedOut, type AdminState } from "./admin-page.js"
+@@ -88,13 +88,36 @@ const json = (status: number, body: unknown) =>
+ 
+ const digest = (value: string) => createHash("sha256").update(value, "utf8").digest("hex")
+ 
++/** A bounded copy of a successful handler's return value, for the operation end line. */
++function resultMeta(data: unknown): { meta?: Record<string, string> } {
++  if (data === undefined) return {}
++  try {
++    const text = JSON.stringify(data)
++    if (text === undefined) return {}
++    return { meta: { result: text.length > 4000 ? `${text.slice(0, 4000)}…` : text } }
++  } catch {
++    return {}
++  }
++}
++
++/** What the door did with a one-shot approval when the person clicked. */
++export type ApprovedExecution = { ok: true; operation_id: string } | { ok: false; reason: string }
++
+ /**
+  * Answer a challenge. Deliberately a free function taking what it needs, because it is the one
+  * route whose authorisation is not the server's bearer token: the proof is a Cloudflare Access JWT,
+  * and keeping it outside the token path makes that structural rather than a check that could be
+  * forgotten. A bearer token is never accepted here, so an agent cannot approve its own request.
++ *
++ * `executeApproved` is owned by `createServer` and passed in: the click is the only place a one-shot
++ * approval is run, and it runs door-side, so the caller that asked can already be gone.
+  */
+-async function approve(request: Request, options: ServerOptions, maxBody: number): Promise<Response> {
++async function approve(
++  request: Request,
++  options: ServerOptions,
++  maxBody: number,
++  executeApproved: (slip: Slip) => Promise<ApprovedExecution>,
++): Promise<Response> {
+   if (request.method !== "POST") return json(405, { error: "method-not-allowed" })
+   if (!options.slips || !options.access) return json(503, { error: "approvals-not-configured" })
+ 
+@@ -175,13 +198,33 @@ async function approve(request: Request, options: ServerOptions, maxBody: number
+       headers: { "content-type": "text/html; charset=utf-8" },
+     })
+   }
++
++  // A lease is standing permission: the click mints it and the caller still spends it, so nothing
++  // runs here. Only a one-shot approval is executed, once, by the door.
++  const execution =
++    resolved.slip.kind === "lease" ? undefined : await executeApproved(resolved.slip)
++
+   if (wantsJson) {
+-    return json(200, { ok: true, slip: resolved.slip.id, expires_at: resolved.slip.expires_at })
++    if (execution && !execution.ok) {
++      return json(409, { ok: false, slip: resolved.slip.id, error: execution.reason })
++    }
++    return json(200, {
++      ok: true,
++      slip: resolved.slip.id,
++      ...(execution ? { operation_id: execution.operation_id, executed: true } : { lease: true }),
++      expires_at: resolved.slip.expires_at,
++    })
+   }
+-  return new Response(approvalPage({ ...resolved.slip, status: "approved" }, { origin: options.publicOrigin ?? "", justApproved: true }), {
+-    status: 200,
+-    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+-  })
++  return new Response(
++    approvalPage(
++      { ...resolved.slip, status: "approved" },
++      { origin: options.publicOrigin ?? "", justApproved: true, ...(execution ? { execution } : {}) },
++    ),
++    {
++      status: 200,
++      headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
++    },
++  )
+ }
+ 
+       // Renewal and revocation are operator actions, and "operator" means a person, not a caller
+@@ -380,27 +423,15 @@ export function createServer(options: ServerOptions) {
+    * answer. Extracted so the approved and unapproved paths cannot drift apart: an operation that
+    * went through an approval must record exactly the same facts as one that did not.
+    */
+-  /** The facts every line about one operation carries, worked out once. */
+-  function describeOperation(
+-    verb: VerbName,
+-    args: Record<string, unknown>,
+-    principal: string,
+-    covered: { grant: Grant },
+-    approvalID?: string,
+-  ) {
+-    const subject =
+-      typeof args.name === "string"
+-        ? args.name
+-        : typeof args.stack === "string"
+-          ? args.stack
+-          : typeof args.path === "string"
+-            ? `${args.root ?? "?"}:${args.path}`
+-            : undefined
+-    const authority =
+-      approvalID === undefined
+-        ? ({ kind: "grant" as const, id: covered.grant.id })
+-        : ({ kind: "approval" as const, id: approvalID })
+-    return { subject, authority }
++  /** The subject every line about one operation carries, worked out from its arguments. */
++  function operationSubject(args: Record<string, unknown>): string | undefined {
++    return typeof args.name === "string"
++      ? args.name
++      : typeof args.stack === "string"
++        ? args.stack
++        : typeof args.path === "string"
++          ? `${args.root ?? "?"}:${args.path}`
++          : undefined
+   }
+ 
+   /**
+@@ -412,6 +443,7 @@ export function createServer(options: ServerOptions) {
+    * one thing the log cannot show. Found live: a 6081ms compose_up had identical start and end
+    * timestamps, so both lines were written after the work.
+    *
++   * `opID` lets an approval name the operation before the click; `authority` says what allowed it.
+    * Throws when it cannot be written; the caller refuses the operation, because a door operation it
+    * cannot account for is not one it performs.
+    */
+@@ -419,13 +451,19 @@ export function createServer(options: ServerOptions) {
+     verb: VerbName,
+     args: Record<string, unknown>,
+     principal: string,
+-    covered: { grant: Grant },
+-    approvalID?: string,
+-  ): { opID?: string; subject?: string; authority: ReturnType<typeof describeOperation>["authority"] } {
+-    const { subject, authority } = describeOperation(verb, args, principal, covered, approvalID)
++    authority: Authority,
++    opID?: string,
++  ): { opID?: string; subject?: string; authority: Authority } {
++    const subject = operationSubject(args)
+     if (!options.operations) return { subject, authority }
+-    const opID = options.operations.start({ principal, op: verb, ...(subject ? { subject } : {}), authority })
+-    return { opID, subject, authority }
++    const startedOpID = options.operations.start({
++      principal,
++      op: verb,
++      ...(subject ? { subject } : {}),
++      authority,
++      ...(opID ? { opID } : {}),
++    })
++    return { opID: startedOpID, subject, authority }
+   }
+ 
+   /** Write the end line and answer. One operation, one pair, whichever path ran it. */
+@@ -449,6 +487,9 @@ export function createServer(options: ServerOptions) {
+           authority,
+           outcome: result.ok ? "ok" : result.error === "drift" ? "drift" : "failed",
+           ...(result.ok ? {} : { detail: result.error }),
++          // The caller no longer receives the handler's return value, so the end line keeps a bounded
++          // copy of it (a container name, a build summary). The log is already the result surface.
++          ...(result.ok ? resultMeta(result.data) : {}),
+           duration_ms: Date.now() - started,
+         })
+       } catch {
+@@ -495,10 +536,16 @@ export function createServer(options: ServerOptions) {
+     covered: { grant: Grant },
+     started: number,
+     approvalID?: string,
++    /** The operation id an approval named at stage time, so the legacy spend path logs the same id. */
++    opID?: string,
+   ): Promise<Response> {
++    const authority: Authority =
++      approvalID === undefined
++        ? { kind: "grant", id: covered.grant.id }
++        : { kind: "approval", id: approvalID }
+     let began: ReturnType<typeof beginOperation>
+     try {
+-      began = beginOperation(verb, args, principal, covered, approvalID)
++      began = beginOperation(verb, args, principal, authority, opID)
+     } catch {
+       return json(503, { error: "operations-log-unavailable" })
+     }
+@@ -510,6 +557,143 @@ export function createServer(options: ServerOptions) {
+     return respond(verb, result, principal, covered, began, started)
+   }
+ 
++  /**
++   * Execute a one-shot approval after a person clicked it. This is the whole point of the change:
++   * the door runs the stored request, so the caller that asked does not have to be alive.
++   *
++   * The start line is written first, with the operation id the caller was given at stage time, then
++   * every check that a click is not a standing capability is repeated: the verb must still be red,
++   * the grant must still allow it, preflight must still pass, and the slip must still spend against
++   * the stored arguments. Any refusal writes a refused end line, so a refused click is a pair, not
++   * an absence. Only after all of that is the handler launched — asynchronously, because the click
++   * page is answered before the work finishes and the end line is written by `respond`.
++   */
++  async function executeApproved(slip: Slip): Promise<ApprovedExecution> {
++    if (slip.kind !== "approval") return { ok: false, reason: "not-a-one-shot-approval" }
++    const args = slip.args
++    if (!args || typeof args !== "object" || Array.isArray(args)) {
++      // A malformed approval is not a question any longer; make sure it cannot be spent later.
++      try {
++        options.slips?.revoke(slip.id, "door")
++      } catch {
++        // Nothing to revoke, or the table is unwritable; the refusal below is still the answer.
++      }
++      return { ok: false, reason: "approval-args-missing" }
++    }
++
++    const started = Date.now()
++    const authority: Authority = { kind: "approval", id: slip.id }
++
++    /** A click the door refuses must not remain spendable: it said nothing ran. */
++    const revoke = () => {
++      try {
++        options.slips?.revoke(slip.id, "door")
++      } catch {
++        // The refusal is the answer; an unwritable table reads as still approved but stays audited.
++      }
++    }
++
++    // Start first: the id is already in the caller's hands, and an operation the door cannot record
++    // is not one it runs. `opID` is undefined only for a legacy row; the log then generates one.
++    let began: ReturnType<typeof beginOperation>
++    try {
++      began = beginOperation(slip.verb, args, slip.principal, authority, slip.operation_id)
++    } catch {
++      revoke()
++      return { ok: false, reason: "operations-log-unavailable" }
++    }
++    const operationID = began.opID ?? slip.operation_id ?? ""
++    const subject = began.subject
++
++    /** Record a refusal as a refused end line and an audit line, and return it to the page. */
++    const refuse = (reason: string): ApprovedExecution => {
++      revoke()
++      if (options.operations && operationID) {
++        try {
++          options.operations.finish({
++            op_id: operationID,
++            principal: slip.principal,
++            op: slip.verb,
++            ...(subject ? { subject } : {}),
++            authority,
++            outcome: "refused",
++            detail: reason,
++            duration_ms: Date.now() - started,
++          })
++        } catch {
++          // An unwritable end line reads as interrupted, which is the honest residual.
++        }
++      }
++      options.grants.audit({
++        at: new Date().toISOString(),
++        principal: slip.principal,
++        verb: slip.verb,
++        target: subject,
++        allowed: false,
++        reason,
++        tier: tierFor(slip.verb, subject),
++        duration_ms: Date.now() - started,
++      })
++      return { ok: false, reason }
++    }
++
++    // A click is not a standing capability. Re-check everything the staged request relied on.
++    if (!options.requiresApproval?.(slip.verb, slip.subject)) return refuse("verb-not-red")
++
++    let granted: ReturnType<Grants["allows"]>
++    try {
++      granted = options.grants.allows(slip.principal, slip.verb)
++    } catch {
++      granted = { ok: false, reason: "grant-check-failed" }
++    }
++    if (!granted.ok) return refuse(granted.reason)
++    const covered = granted
++
++    if (options.preflight) {
++      const refusal = options.preflight(slip.verb, args)
++      if (refusal) return refuse(refusal)
++    }
++
++    if (!options.slips) return refuse("approvals-not-configured")
++    const spent = options.slips.spend({
++      id: slip.id,
++      principal: slip.principal,
++      verb: slip.verb,
++      ...(slip.subject ? { subject: slip.subject } : {}),
++      args,
++    })
++    if (!spent.ok) return refuse(spent.reason)
++
++    // Launch after the start line. The click response does not wait for this, and nothing here reads
++    // from the caller's request: the stored args are all the handler needs.
++    const forwarded = slip.verb === "deploy_self" ? { ...args, approval: slip.id } : args
++    void (async () => {
++      try {
++        const result = await options.handlers.run(slip.verb, forwarded, covered.grant)
++        await respond(slip.verb, result, slip.principal, covered, began, started)
++      } catch {
++        if (options.operations && operationID) {
++          try {
++            options.operations.finish({
++              op_id: operationID,
++              principal: slip.principal,
++              op: slip.verb,
++              ...(subject ? { subject } : {}),
++              authority,
++              outcome: "failed",
++              detail: "handler-threw",
++              duration_ms: Date.now() - started,
++            })
++          } catch {
++            // As above: the orphaned start is the honest record.
++          }
++        }
++      }
++    })()
++
++    return { ok: true, operation_id: operationID }
++  }
++
+   return Bun.serve({
+     port: options.port,
+     hostname: options.hostname,
+@@ -552,7 +736,7 @@ export function createServer(options: ServerOptions) {
+       }
+ 
+       if (url.pathname === "/v1/approve") {
+-        return await approve(request, options, maxBody)
++        return await approve(request, options, maxBody, executeApproved)
+       }
+ 
+       if (url.pathname === "/v1/renew" || url.pathname === "/v1/revoke") {
+@@ -616,6 +800,17 @@ export function createServer(options: ServerOptions) {
+         })
+       }
+ 
++      // One operation by id: what the caller asks after an approval, before or after the click. It is
++      // scoped to the caller's own operations, and an id it does not own is the same 404 as an id
++      // that does not exist, so the read cannot enumerate anyone else's work.
++      const oneOperation = /^\/v1\/operations\/([A-Za-z0-9_]+)$/.exec(url.pathname)
++      if (oneOperation) {
++        const id = oneOperation[1] as string
++        const operation = options.operations?.get(id)
++        if (!operation || operation.principal !== principal) return json(404, { error: "no-such-operation" })
++        return json(200, { principal, operation })
++      }
++
+       // "Was the thing I asked for approved?" An agent stages a challenge, goes away, and comes back
+       // here. It sees only slips already scoped to its own principal, so this reveals nothing about
+       // anyone else's approvals, and it cannot mint anything: the id it gets is one a human made.
+@@ -743,7 +938,17 @@ export function createServer(options: ServerOptions) {
+             args,
+           })
+           if (spent.ok) {
+-            return await perform(verb, args, principal, covered, started, spent.slip.id)
++            // A one-shot approval already named its operation at stage time; log that id. A lease is
++            // reused, so it must get a fresh one for each spend.
++            return await perform(
++              verb,
++              args,
++              principal,
++              covered,
++              started,
++              spent.slip.id,
++              spent.slip.kind === "approval" ? spent.slip.operation_id : undefined,
++            )
+           }
+           options.grants.audit({
+             at: new Date().toISOString(),
+@@ -756,10 +961,25 @@ export function createServer(options: ServerOptions) {
+           return json(403, { error: spent.reason })
+         }
+ 
+-        // Nothing live: stage the question. The caller gets the id and the link a person follows;
+-        // it may then retry with `slip` once the human has answered.
+-        const row = options.slips.challenge({ principal, verb, ...(subject ? { subject } : {}), args })
++        // Nothing live: stage the question. The caller gets the id, the link a person follows, and
++        // the operation id the door will use; it can read the result before or after the click.
++        let row: Slip
++        try {
++          row = options.slips.challenge({ principal, verb, ...(subject ? { subject } : {}), args })
++        } catch (error) {
++          const reason = error instanceof SlipError ? error.reason : "challenge-not-staged"
++          options.grants.audit({
++            at: new Date().toISOString(),
++            principal,
++            verb,
++            allowed: false,
++            reason,
++            duration_ms: Date.now() - started,
++          })
++          return json(reason === "args-too-large" ? 413 : 400, { error: reason })
++        }
+         const origin = options.publicOrigin ?? ""
++        const url = `${origin}/approve/${row.nonce}`
+         options.grants.audit({
+           at: new Date().toISOString(),
+           principal,
+@@ -771,7 +991,16 @@ export function createServer(options: ServerOptions) {
+         return json(403, {
+           error: "approval-required",
+           challenge: { id: row.id, nonce: row.nonce, expires_at: row.expires_at },
+-          approve_url: `${origin}/approve/${row.nonce}`,
++          approve_url: url,
++          approval: {
++            id: row.id,
++            operation_id: row.operation_id,
++            verb: row.verb,
++            ...(row.subject ? { subject: row.subject } : {}),
++            url,
++            expires_at: row.expires_at,
++            args_hash: row.args_hash,
++          },
+         })
+       }
+ 
+diff --git a/src/slips.ts b/src/slips.ts
+index bca4b92..e56602a 100644
+--- a/src/slips.ts
++++ b/src/slips.ts
+@@ -6,13 +6,14 @@
+  * Three things, one table, because they are the same object at different moments:
+  *
+  *   challenge  a door-staged request waiting for a human. Holds the nonce, the exact arguments,
+- *              a digest of those arguments, the principal who asked, and an expiry. It authorises
+- *              nothing: it is a question.
++ *              a digest of those arguments, the principal who asked, an expiry, and the operation id
++ *              the door will use when it runs the request. It authorises nothing: it is a question.
+  *
+  *   approval   proof that a human answered that challenge. Created only by the JWT-verified
+  *              approval route, so the only way to mint one is to pass Cloudflare Access for this
+  *              hostname and click. It authorises exactly one execution of exactly the arguments the
+- *              human saw.
++ *              human saw. The door itself executes it on the click, so the caller need not be alive
++ *              when it runs.
+  *
+  *   lease      an approval with a longer life and a narrower subject. It says "this principal may
+  *              run this verb on this subject until this time". Minted from an approval by the same
+@@ -55,8 +56,20 @@ export interface Slip {
+   readonly verb: VerbName
+   /** The container, stack or other named thing this covers. Absent for verbs that take none. */
+   readonly subject?: string
++  /**
++   * The exact arguments the challenge was staged with. Stored so the door can execute the approved
++   * request itself instead of handing it back to a caller that may have died. Only red verbs reach
++   * this code and their arguments are names, stacks, services, digests and paths — never env or
++   * credentials. A lease does not carry them: it is standing permission, not a staged request.
++   */
++  readonly args?: Record<string, unknown>
+   /** SHA-256 of the exact arguments. What the human saw is what runs. */
+   readonly args_hash: string
++  /**
++   * The id the operation log will use when this challenge is executed. Generated at stage time so
++   * the caller can ask for the result before a person has even clicked.
++   */
++  readonly operation_id?: string
+   readonly status: "pending" | "approved" | "spent" | "expired" | "revoked"
+   readonly created_at: string
+   readonly expires_at: string
+@@ -80,6 +93,61 @@ const TABLE = "slips.json"
+ const DEFAULT_CHALLENGE_TTL = 10 * 60 * 1000
+ const DEFAULT_LEASE_TTL = 60 * 60 * 1000
+ 
++/** A challenge's arguments are names, not payloads. 16 KiB is far more than any verb uses, and it
++ *  keeps `slips.json` small enough that a staged request cannot become a hidden data store. */
++export const MAX_CHALLENGE_ARGS_BYTES = 16 * 1024
++
++/** A refusal to stage a challenge. `reason` is a stable code the server can return and audit. */
++export class SlipError extends Error {
++  readonly reason: string
++  constructor(reason: string) {
++    super(reason)
++    this.name = "SlipError"
++    this.reason = reason
++  }
++}
++
++/**
++ * True only for values JSON can represent without loss. `JSON.stringify` silently drops functions
++ * and `undefined`, turns `NaN` into `null` and throws on bigints; any of those would mean the stored
++ * arguments differ from the ones the human's hash covered, so they are refused instead.
++ */
++function isJsonValue(value: unknown, depth = 0): boolean {
++  if (depth > 32) return false
++  if (value === null) return true
++  if (Array.isArray(value)) return value.every((entry) => isJsonValue(entry, depth + 1))
++  switch (typeof value) {
++    case "string":
++    case "boolean":
++      return true
++    case "number":
++      return Number.isFinite(value)
++    case "object": {
++      const proto = Object.getPrototypeOf(value)
++      // A plain object (or a null-prototype one) is the only object JSON round-trips faithfully.
++      if (proto !== Object.prototype && proto !== null) return false
++      return Object.values(value as Record<string, unknown>).every((entry) => isJsonValue(entry, depth + 1))
++    }
++    default:
++      return false
++  }
++}
++
++/** Validate the arguments a challenge is about to store, and refuse rather than truncate. */
++function storableArgs(value: unknown): Record<string, unknown> {
++  if (value === undefined) throw new SlipError("args-required")
++  if (!isJsonValue(value)) throw new SlipError("args-not-serialisable")
++  let json: string
++  try {
++    json = JSON.stringify(value) as string
++  } catch {
++    throw new SlipError("args-not-serialisable")
++  }
++  if (Buffer.byteLength(json, "utf8") > MAX_CHALLENGE_ARGS_BYTES) throw new SlipError("args-too-large")
++  if (!value || typeof value !== "object" || Array.isArray(value)) throw new SlipError("args-must-be-an-object")
++  return value as Record<string, unknown>
++}
++
+ /** Stable hash of the arguments, so the executor can prove it runs what the human approved. */
+ export function hashArgs(value: unknown): string {
+   const stable = (input: unknown): string => {
+@@ -144,6 +212,7 @@ export function createSlips(options: SlipsOptions) {
+     args: unknown
+     ttlMs?: number
+   }): Slip {
++    const args = storableArgs(input.args)
+     const created = now()
+     const row: Slip = {
+       id: "sl_" + randomUUID().replace(/-/g, "").slice(0, 20),
+@@ -152,7 +221,11 @@ export function createSlips(options: SlipsOptions) {
+       principal: input.principal,
+       verb: input.verb,
+       ...(input.subject ? { subject: input.subject } : {}),
+-      args_hash: hashArgs(input.args),
++      args,
++      args_hash: hashArgs(args),
++      // Generated now, not when the door runs it: the caller may ask for the result before the click
++      // and the log must use this exact id when the handler eventually starts.
++      operation_id: "op_" + randomUUID().replace(/-/g, "").slice(0, 20),
+       status: "pending",
+       created_at: new Date(created).toISOString(),
+       expires_at: new Date(created + (input.ttlMs ?? challengeTtl)).toISOString(),
+@@ -194,8 +267,12 @@ export function createSlips(options: SlipsOptions) {
+     rows.set(current.id, approved)
+ 
+     if (input.lease) {
++      // A lease is standing permission, not a staged request: the caller presents its own arguments
++      // each time. Dropping the stored args and operation id keeps `slips.json` from holding either
++      // for the life of the lease (leases are the one row `sweep()` keeps).
++      const { args: _args, operation_id: _operationID, ...base } = approved
+       const lease: Slip = {
+-        ...approved,
++        ...base,
+         id: "sl_" + randomUUID().replace(/-/g, "").slice(0, 20),
+         kind: "lease",
+         nonce: undefined,
+diff --git a/test/slips.test.ts b/test/slips.test.ts
+index 88488fb..8a910af 100644
+--- a/test/slips.test.ts
++++ b/test/slips.test.ts
+@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
+ import path from "node:path"
+ 
+ import { createAccess } from "../src/access.js"
+-import { createSlips, hashArgs } from "../src/slips.js"
++import { MAX_CHALLENGE_ARGS_BYTES, SlipError, createSlips, hashArgs } from "../src/slips.js"
+ 
+ const dir = () => mkdtempSync(path.join(tmpdir(), "pc-door-slips-"))
+ 
+@@ -217,4 +217,83 @@ describe("slips", () => {
+     expect(hashArgs({ a: 1, b: 2 })).toBe(hashArgs({ b: 2, a: 1 }))
+     expect(hashArgs({ a: 1 })).not.toBe(hashArgs({ a: 2 }))
+   })
++
++  test("a challenge stores the exact args and the operation id the log will use", () => {
++    const slips = createSlips({ stateDir: dir() })
++    const args = { stack: "opencode2" }
++    const row = slips.challenge({ principal: "opencode2", verb: "compose_recreate", subject: "opencode2", args })
++
++    expect(row.args).toEqual(args)
++    expect(row.args_hash).toBe(hashArgs(args))
++    expect(row.operation_id).toMatch(/^op_/)
++
++    const resolved = slips.resolve({ nonce: row.nonce!, by: "owner@example.com" })
++    if (!resolved.ok) throw new Error("not resolved")
++    // The door executes the stored request, so the approval must carry the same three facts.
++    expect(resolved.slip.args).toEqual(args)
++    expect(resolved.slip.args_hash).toBe(row.args_hash)
++    expect(resolved.slip.operation_id).toBe(row.operation_id)
++  })
++
++  test("a challenge refuses arguments over the size cap rather than truncating them", () => {
++    const slips = createSlips({ stateDir: dir() })
++    const big = { stack: "opencode2", note: "x".repeat(MAX_CHALLENGE_ARGS_BYTES) }
++    expect(() =>
++      slips.challenge({ principal: "opencode2", verb: "compose_recreate", subject: "opencode2", args: big }),
++    ).toThrow()
++    try {
++      slips.challenge({ principal: "opencode2", verb: "compose_recreate", subject: "opencode2", args: big })
++    } catch (error) {
++      expect((error as SlipError).reason).toBe("args-too-large")
++    }
++    expect(slips.pending()).toHaveLength(0)
++  })
++
++  test("a challenge refuses arguments JSON cannot represent without loss", () => {
++    const slips = createSlips({ stateDir: dir() })
++    const notJson = [
++      { when: new Date() },
++      { callback: () => undefined },
++      { bigint: 1n },
++      { missing: undefined },
++      { notFinite: Number.NaN },
++    ]
++    for (const args of notJson) {
++      try {
++        slips.challenge({ principal: "opencode2", verb: "compose_recreate", subject: "opencode2", args })
++        throw new Error("expected a refusal")
++      } catch (error) {
++        expect((error as SlipError).reason).toBe("args-not-serialisable")
++      }
++    }
++    expect(slips.pending()).toHaveLength(0)
++  })
++
++  test("a lease is minted without stored args, because the caller spends it with its own", () => {
++    const slips = createSlips({ stateDir: dir() })
++    const args = { stack: "opencode2" }
++    const row = slips.challenge({ principal: "opencode2", verb: "compose_recreate", subject: "opencode2", args })
++    const resolved = slips.resolve({ nonce: row.nonce!, by: "owner@example.com", lease: true })
++    if (!resolved.ok) throw new Error("not resolved")
++
++    // A lease is standing permission, not a staged request: no args and no operation id to keep.
++    expect(resolved.slip.kind).toBe("lease")
++    expect(resolved.slip.args).toBeUndefined()
++    expect(resolved.slip.operation_id).toBeUndefined()
++    // The hash is still checked, so the permission is still bound to what the human saw.
++    expect(slips.spend({ id: resolved.slip.id, principal: "opencode2", verb: "compose_recreate", subject: "opencode2", args }).ok).toBe(true)
++    expect(slips.spend({ id: resolved.slip.id, principal: "opencode2", verb: "compose_recreate", subject: "opencode2", args: { stack: "other" } }).ok).toBe(false)
++  })
++
++  test("sweeping a spent approval removes its stored args", () => {
++    const slips = createSlips({ stateDir: dir() })
++    const row = slips.challenge({ principal: "opencode2", verb: "compose_recreate", subject: "opencode2", args: { stack: "opencode2" } })
++    const resolved = slips.resolve({ nonce: row.nonce!, by: "owner@example.com" })
++    if (!resolved.ok) throw new Error("not resolved")
++    expect(slips.spend({ id: resolved.slip.id, principal: "opencode2", verb: "compose_recreate", subject: "opencode2", args: { stack: "opencode2" } }).ok).toBe(true)
++
++    expect(slips.get(resolved.slip.id)?.args).toEqual({ stack: "opencode2" })
++    expect(slips.sweep()).toBeGreaterThanOrEqual(1)
++    expect(slips.get(resolved.slip.id)).toBeUndefined()
++  })
+ })
+diff --git a/test/tier.test.ts b/test/tier.test.ts
+index 6e4e6f2..187a6cd 100644
+--- a/test/tier.test.ts
++++ b/test/tier.test.ts
+@@ -15,8 +15,8 @@
+  */
+ 
+ import { describe, expect, test } from "bun:test"
+-import { createHash } from "node:crypto"
+-import { mkdtempSync, rmSync } from "node:fs"
++import { createHash, createSign, generateKeyPairSync } from "node:crypto"
++import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+ import { tmpdir } from "node:os"
+ import path from "node:path"
+ 
+@@ -24,7 +24,9 @@ import { VERBS, needsApproval, tierFor } from "../src/verbs"
+ import { createPreflight } from "../src/preflight"
+ import { createServer } from "../src/server"
+ import { createGrants } from "../src/grants"
+-import { createSlips } from "../src/slips"
++import { createSlips, hashArgs } from "../src/slips"
++import { createOperations } from "../src/operations"
++import { createAccess } from "../src/access"
+ import type { Handlers } from "../src/handlers"
+ 
+ describe("tier table", () => {
+@@ -269,3 +271,450 @@ describe("the gate the server runs", () => {
+     }
+   })
+ })
++
++// -------------------------------------------------------------------------------------------------
++// Approval jobs: a red verb is staged, executed by the door on the click, and read back by id.
++// -------------------------------------------------------------------------------------------------
++
++const b64url = (input: Buffer | string) =>
++  Buffer.from(input).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
++
++/** Mint a token the way Cloudflare would, with a key whose public half the door is told about. */
++function signJwt(claims: Record<string, unknown>, kid = "kid-1") {
++  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
++  const header = b64url(JSON.stringify({ alg: "RS256", kid, typ: "JWT" }))
++  const body = b64url(JSON.stringify(claims))
++  const signature = b64url(createSign("RSA-SHA256").update(`${header}.${body}`).sign(privateKey))
++  const jwk = publicKey.export({ format: "jwk" }) as { kty: string; n: string; e: string }
++  return { token: `${header}.${body}.${signature}`, jwks: { keys: [{ ...jwk, kid }] } }
++}
++
++const accessClaims = (over: Record<string, unknown> = {}) => ({
++  email: "owner@example.com",
++  aud: "aud-1",
++  iss: "https://household.cloudflareaccess.com",
++  exp: Math.floor(Date.now() / 1000) + 300,
++  ...over,
++})
++
++function approvalFixture(options: { blockHandler?: boolean } = {}) {
++  const stateDir = mkdtempSync(path.join(tmpdir(), "door-approval-"))
++  const token = "agent-token"
++  const digest = createHash("sha256").update(token, "utf8").digest("hex")
++  const otherToken = "other-token"
++  const otherDigest = createHash("sha256").update(otherToken, "utf8").digest("hex")
++
++  const grants = createGrants({ stateDir, auditPath: path.join(stateDir, "audit.jsonl") })
++  const slips = createSlips({ stateDir, challengeTtlMs: 600_000, leaseTtlMs: 3_600_000 })
++  const operations = createOperations({ path: path.join(stateDir, "operations.jsonl") })
++
++  const calls: Array<{ verb: string; args: Record<string, unknown> }> = []
++  let onHandler: ((verb: string) => void) | undefined
++  let release: (() => void) | undefined
++  const gate = options.blockHandler
++    ? new Promise<void>((resolve) => {
++        release = resolve
++      })
++    : undefined
++
++  const handlers = {
++    run: async (verb: string, args: Record<string, unknown>) => {
++      calls.push({ verb, args })
++      onHandler?.(verb)
++      if (gate) await gate
++      return { ok: true as const, verb, data: { ran: true } }
++    },
++  } as unknown as Handlers
++
++  // The approval route's proof is a Cloudflare Access JWT; reuse the real verifier with a fake key set.
++  const { token: jwt, jwks } = signJwt(accessClaims())
++  const access = createAccess({
++    teamDomain: "https://household.cloudflareaccess.com",
++    audience: "aud-1",
++    operators: ["owner@example.com"],
++    fetchJwks: async () => jwks as never,
++  })
++
++  let failPreflight = false
++  const basePreflight = createPreflight({
++    declared: ["traefik", "pc-door"],
++    stacks: ["door-probe"],
++    recreate: ["opencode2"],
++  })
++
++  const server = createServer({
++    port: 0,
++    hostname: "127.0.0.1",
++    grants,
++    handlers,
++    operations,
++    slips,
++    access,
++    publicOrigin: "https://door.test",
++    requiresApproval: needsApproval,
++    preflight: (verb, args) => (failPreflight ? "stack-not-recreatable" : basePreflight(verb, args)),
++    tokenDigests: { agent: digest, other: otherDigest },
++  })
++
++  grants.grant({
++    principal: "agent",
++    verbs: ["compose_recreate", "compose_build", "container_restart"],
++    roots: [stateDir],
++    createdBy: "test",
++  })
++
++  const base = `http://127.0.0.1:${server.port}`
++  const call = (verb: string, body: unknown) =>
++    fetch(`${base}/v1/${verb}`, {
++      method: "POST",
++      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
++      body: JSON.stringify(body),
++    })
++
++  const click = (
++    nonce: string,
++    opts: { lease?: boolean; json?: boolean; page?: boolean; jwt?: string } = {},
++  ) => {
++    const json = opts.json ?? true
++    const headers: Record<string, string> = {
++      "cf-access-jwt-assertion": opts.jwt ?? jwt,
++      "content-type": json ? "application/json" : "application/x-www-form-urlencoded",
++    }
++    if (json) headers.accept = "application/json"
++    return fetch(`${base}/v1/approve`, {
++      method: "POST",
++      headers,
++      body: json
++        ? JSON.stringify({ nonce, ...(opts.lease ? { lease: true } : {}) })
++        : new URLSearchParams({ nonce, ...(opts.lease ? { lease: "1" } : {}) }).toString(),
++    })
++  }
++
++  return {
++    stateDir,
++    token,
++    otherToken,
++    grants,
++    slips,
++    operations,
++    calls,
++    call,
++    click,
++    base,
++    setFailPreflight: (value: boolean) => {
++      failPreflight = value
++    },
++    onHandler: (fn: (verb: string) => void) => {
++      onHandler = fn
++    },
++    release: () => release?.(),
++    cleanup: () => {
++      server.stop(true)
++      rmSync(stateDir, { recursive: true, force: true })
++    },
++  }
++}
++
++const logLines = (stateDir: string) =>
++  existsSync(path.join(stateDir, "operations.jsonl"))
++    ? readFileSync(path.join(stateDir, "operations.jsonl"), "utf8")
++        .split("\n")
++        .filter(Boolean)
++        .map((line) => JSON.parse(line) as { phase: "start" | "end"; op_id: string; outcome?: string })
++    : []
++
++/** Wait for the launched handler to write its end line. The click does not wait for it. */
++const settled = async (operations: ReturnType<typeof createOperations>, opID: string) => {
++  for (let i = 0; i < 400; i += 1) {
++    const op = operations.get(opID)
++    if (op?.outcome) return op
++    await new Promise((resolve) => setTimeout(resolve, 5))
++  }
++  return operations.get(opID)
++}
++
++describe("approval jobs", () => {
++  test("a red request returns the envelope with a URL and operation id, and runs nothing", async () => {
++    const f = approvalFixture()
++    try {
++      const response = await f.call("compose_recreate", { stack: "opencode2" })
++      expect(response.status).toBe(403)
++      const body = (await response.json()) as {
++        error: string
++        approve_url: string
++        challenge: { id: string; nonce: string }
++        approval: { id: string; operation_id: string; verb: string; url: string; args_hash: string; subject: string }
++      }
++      expect(body.error).toBe("approval-required")
++      expect(body.approval.url).toContain("/approve/")
++      expect(body.approval.url).toBe(body.approve_url)
++      expect(body.approval.operation_id).toMatch(/^op_/)
++      expect(body.approval.verb).toBe("compose_recreate")
++      expect(body.approval.subject).toBe("opencode2")
++      expect(body.approval.args_hash).toBe(hashArgs({ stack: "opencode2" }))
++
++      // Nothing executed: no handler call and no operation line yet.
++      expect(f.calls).toHaveLength(0)
++      expect(f.operations.get(body.approval.operation_id)).toBeUndefined()
++      // The challenge carries the exact args the door will execute.
++      expect(f.slips.get(body.approval.id)?.args).toEqual({ stack: "opencode2" })
++    } finally {
++      f.cleanup()
++    }
++  })
++
++  test("one click executes once with a start and an end line, and a second click does nothing", async () => {
++    const f = approvalFixture()
++    try {
++      const body = (await (await f.call("compose_recreate", { stack: "opencode2" })).json()) as {
++        challenge: { nonce: string }
++        approval: { id: string; operation_id: string }
++      }
++
++      const chosen = await f.click(body.challenge.nonce, { json: true })
++      expect(chosen.status).toBe(200)
++      const clicked = (await chosen.json()) as { ok: boolean; operation_id: string }
++      expect(clicked.ok).toBe(true)
++      expect(clicked.operation_id).toBe(body.approval.operation_id)
++
++      const op = await settled(f.operations, body.approval.operation_id)
++      expect(op?.op_id).toBe(body.approval.operation_id)
++      expect(op?.outcome).toBe("ok")
++      expect(op?.finished_at).toBeTruthy()
++      expect(op?.authority).toEqual({ kind: "approval", id: body.approval.id })
++      // The caller no longer receives the handler's return value, so the end line carries it.
++      expect(op?.meta).toMatchObject({ result: '{"ran":true}' })
++      expect(f.calls).toHaveLength(1)
++
++      // Exactly the two-line shape, same id.
++      const phases = logLines(f.stateDir)
++        .filter((line) => line.op_id === body.approval.operation_id)
++        .map((line) => line.phase)
++      expect(phases).toEqual(["start", "end"])
++
++      const again = await f.click(body.challenge.nonce, { json: true })
++      expect(again.status).toBe(409)
++      expect(((await again.json()) as { error: string }).error).toBe("already-answered")
++      await new Promise((resolve) => setTimeout(resolve, 20))
++      expect(f.calls).toHaveLength(1)
++    } finally {
++      f.cleanup()
++    }
++  })
++
++  test("a revoked grant refuses before the handler and leaves a refused end line", async () => {
++    const f = approvalFixture()
++    try {
++      const body = (await (await f.call("compose_recreate", { stack: "opencode2" })).json()) as {
++        challenge: { nonce: string }
++        approval: { id: string; operation_id: string }
++      }
++      const grantID = f.grants.active("agent")[0]?.id
++      if (!grantID) throw new Error("expected a live grant")
++      expect(f.grants.revoke(grantID, "owner@example.com")).toBe(true)
++
++      const response = await f.click(body.challenge.nonce, { json: true })
++      expect(response.status).toBe(409)
++      expect(((await response.json()) as { error: string }).error).toBe("no-live-grant")
++
++      const op = f.operations.get(body.approval.operation_id)
++      expect(op?.outcome).toBe("refused")
++      expect(op?.detail).toBe("no-live-grant")
++      expect(f.calls).toHaveLength(0)
++
++      // A refused click said "nothing ran"; the approval must not stay spendable for a later retry.
++      expect(f.slips.get(body.approval.id)?.status).toBe("revoked")
++      const again = await f.click(body.challenge.nonce, { json: true })
++      expect(again.status).toBe(409)
++      expect(f.calls).toHaveLength(0)
++    } finally {
++      f.cleanup()
++    }
++  })
++
++  test("a mutated args hash refuses before the handler and leaves a refused end line", async () => {
++    const f = approvalFixture()
++    try {
++      const body = (await (await f.call("compose_recreate", { stack: "opencode2" })).json()) as {
++        challenge: { nonce: string }
++        approval: { id: string; operation_id: string }
++      }
++      const row = f.slips.get(body.approval.id)
++      if (!row) throw new Error("expected a staged challenge")
++      // Someone changed what the door would run after the human's hash was taken.
++      ;(row as { args_hash: string }).args_hash = hashArgs({ stack: "somewhere-else" })
++
++      const response = await f.click(body.challenge.nonce, { json: true })
++      expect(response.status).toBe(409)
++      expect(((await response.json()) as { error: string }).error).toBe("args-changed-since-approval")
++
++      const op = f.operations.get(body.approval.operation_id)
++      expect(op?.outcome).toBe("refused")
++      expect(op?.detail).toBe("args-changed-since-approval")
++      expect(f.calls).toHaveLength(0)
++    } finally {
++      f.cleanup()
++    }
++  })
++
++  test("a failed preflight refuses before the handler and leaves a refused end line", async () => {
++    const f = approvalFixture()
++    try {
++      const body = (await (await f.call("compose_recreate", { stack: "opencode2" })).json()) as {
++        challenge: { nonce: string }
++        approval: { operation_id: string }
++      }
++      // The stack stopped being recreatable between the question and the click.
++      f.setFailPreflight(true)
++
++      const response = await f.click(body.challenge.nonce, { json: true })
++      expect(response.status).toBe(409)
++      expect(((await response.json()) as { error: string }).error).toBe("stack-not-recreatable")
++
++      const op = f.operations.get(body.approval.operation_id)
++      expect(op?.outcome).toBe("refused")
++      expect(op?.detail).toBe("stack-not-recreatable")
++      expect(f.calls).toHaveLength(0)
++    } finally {
++      f.cleanup()
++    }
++  })
++
++  test("a lease is minted but not executed on the click", async () => {
++    const f = approvalFixture()
++    try {
++      const body = (await (await f.call("compose_recreate", { stack: "opencode2" })).json()) as {
++        challenge: { nonce: string }
++        approval: { operation_id: string }
++      }
++
++      const response = await f.click(body.challenge.nonce, { lease: true, json: true })
++      expect(response.status).toBe(200)
++      expect((await response.json()) as { lease: boolean }).toMatchObject({ lease: true })
++
++      // Standing permission now exists, bound to this verb and subject.
++      expect(f.slips.live({ principal: "agent", verb: "compose_recreate", subject: "opencode2" })).toBeDefined()
++      // Nothing ran: a lease is spent by the caller, not executed by the click.
++      expect(f.calls).toHaveLength(0)
++      expect(f.operations.get(body.approval.operation_id)).toBeUndefined()
++    } finally {
++      f.cleanup()
++    }
++  })
++
++  test("the handler starts after the start line and the click does not wait for it", async () => {
++    // Self-recreate: the caller that asked is the container being replaced, so the door must run the
++    // request itself. The caller's request already returned before the click; nothing here holds a
++    // reference to it.
++    const f = approvalFixture({ blockHandler: true })
++    try {
++      const body = (await (await f.call("compose_recreate", { stack: "opencode2" })).json()) as {
++        challenge: { nonce: string }
++        approval: { operation_id: string }
++      }
++
++      let sawStart = false
++      let sawEnd = false
++      f.onHandler(() => {
++        const op = f.operations.get(body.approval.operation_id)
++        sawStart = op !== undefined
++        sawEnd = op?.finished_at !== undefined
++      })
++
++      const response = await f.click(body.challenge.nonce, { json: true })
++      expect(response.status).toBe(200)
++      expect(f.calls).toHaveLength(1)
++      // The handler was entered only after the start line existed, and the end line did not yet.
++      expect(sawStart).toBe(true)
++      expect(sawEnd).toBe(false)
++      expect(f.operations.get(body.approval.operation_id)?.outcome).toBeUndefined()
++
++      f.release()
++      const op = await settled(f.operations, body.approval.operation_id)
++      expect(op?.outcome).toBe("ok")
++    } finally {
++      f.cleanup()
++    }
++  })
++
++  test("the page says the door is running it, or gives the refusal reason, and never claims success", async () => {
++    const ok = approvalFixture()
++    try {
++      const body = (await (await ok.call("compose_recreate", { stack: "opencode2" })).json()) as {
++        challenge: { nonce: string }
++        approval: { operation_id: string }
++      }
++      const response = await ok.click(body.challenge.nonce, { json: false })
++      expect(response.status).toBe(200)
++      const page = await response.text()
++      expect(page).toContain("the door is running it")
++      expect(page).toContain(body.approval.operation_id)
++      expect(page.toLowerCase()).not.toContain("succeeded")
++      await settled(ok.operations, body.approval.operation_id)
++    } finally {
++      ok.cleanup()
++    }
++
++    const refused = approvalFixture()
++    try {
++      const body = (await (await refused.call("compose_recreate", { stack: "opencode2" })).json()) as {
++        challenge: { nonce: string }
++      }
++      refused.setFailPreflight(true)
++      const response = await refused.click(body.challenge.nonce, { json: false })
++      const page = await response.text()
++      expect(page).toContain("did not run this")
++      expect(page).toContain("stack not recreatable")
++      expect(page.toLowerCase()).not.toContain("succeeded")
++      expect(refused.calls).toHaveLength(0)
++    } finally {
++      refused.cleanup()
++    }
++  })
++
++  test("an amber verb never stages a challenge, so no arguments are stored", async () => {
++    const f = approvalFixture()
++    try {
++      const response = await f.call("container_restart", { name: "traefik" })
++      expect(response.status).toBe(200)
++      expect(f.slips.pending()).toHaveLength(0)
++      const file = path.join(f.stateDir, "slips.json")
++      const rows = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as { slips: unknown[] }).slips : []
++      expect(rows).toHaveLength(0)
++    } finally {
++      f.cleanup()
++    }
++  })
++
++  test("GET /v1/operations/:id returns one own operation and 404 otherwise", async () => {
++    const f = approvalFixture()
++    try {
++      const body = (await (await f.call("compose_recreate", { stack: "opencode2" })).json()) as {
++        challenge: { nonce: string }
++        approval: { operation_id: string }
++      }
++      await f.click(body.challenge.nonce, { json: true })
++      await settled(f.operations, body.approval.operation_id)
++
++      const own = await fetch(`${f.base}/v1/operations/${body.approval.operation_id}`, {
++        headers: { authorization: `Bearer ${f.token}` },
++      })
++      expect(own.status).toBe(200)
++      const data = (await own.json()) as { operation: { op_id: string; outcome: string } }
++      expect(data.operation.op_id).toBe(body.approval.operation_id)
++      expect(data.operation.outcome).toBe("ok")
++
++      const unknown = await fetch(`${f.base}/v1/operations/op_does_not_exist`, {
++        headers: { authorization: `Bearer ${f.token}` },
++      })
++      expect(unknown.status).toBe(404)
++
++      const other = await fetch(`${f.base}/v1/operations/${body.approval.operation_id}`, {
++        headers: { authorization: `Bearer ${f.otherToken}` },
++      })
++      expect(other.status).toBe(404)
++    } finally {
++      f.cleanup()
++    }
++  })
++})

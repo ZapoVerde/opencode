@@ -1,0 +1,14 @@
+--- /config/workspace/stacks/opencode2/data/config/opencode/opencode.json	2026-12-09 21:37:48.795073354 +0000
++++ /config/workspace/autonomy/opencode.json	2026-12-10 02:41:36.272287409 +0000
+@@ -981,6 +981,11 @@
+    "action": "delete",
+    "resource": "*node_modules*",
+    "effect": "allow"
++  },
++  {
++   "action": "delete",
++   "resource": "*.tmp",
++   "effect": "allow"
+   }
+  ],
+  "agents": {

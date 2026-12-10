@@ -1,0 +1,836 @@
+diff --git a/src/client.ts b/src/client.ts
+index beea3fa..52a7653 100644
+--- a/src/client.ts
++++ b/src/client.ts
+@@ -1,18 +1,19 @@
+ /**
+  * @file src/client.ts
+- * @stamp 2026-12-04
++ * @stamp 2026-12-10
+  * @architectural-role IO Wrapper — the door's HTTP surface, from inside OpenCode
+  * @description
+- * One function per door verb, plus the two things a change needs: staging a challenge and polling
+- * for its approval. The client holds an **agent** token, which can read granted verbs, stage a
+- * question and spend an answer. It cannot mint one: that requires a Cloudflare Access JWT and only
+- * the door's approval page can obtain one.
++ * One function per door verb, plus the reads a change needs around it: the approval envelope a red
++ * verb returns, and the operation record the door writes when a person's click runs it. The client
++ * holds an **agent** token, which can read granted verbs and stage a question. It cannot mint an
++ * approval: that requires a Cloudflare Access JWT and only the door's approval page can obtain one.
+  *
+- * The slip travels in `X-Door-Slip`, never in the body, so the arguments the human approved are the
+- * arguments that run and no transport field can shift the digest.
++ * A red verb is executed by the door when the person clicks, not by the caller. So the caller never
++ * spends a slip and never waits: it calls the verb once, returns the link, and later reads
++ * `operations()` for the result.
+  *
+  * @api-declaration
+- * createClient(config) — { call, stage, slips }
++ * createClient(config) — { call, slips, operations }
+  * @contract
+  *   assertions:
+  *     purity:          impure (HTTP)
+@@ -25,9 +26,29 @@ export interface DoorConfig {
+   readonly token: string
+ }
+ 
++/**
++ * The envelope a red verb returns when there is no live lease and no slip. `challenge` and
++ * `approve_url` are kept for one release; `approval` is the shape the tools read.
++ */
++export interface ApprovalEnvelope {
++  readonly id: string
++  readonly operation_id: string
++  readonly verb: string
++  readonly subject?: string
++  readonly url: string
++  readonly expires_at: string
++  readonly args_hash?: string
++}
++
+ export type DoorResult<T> =
+   | { readonly ok: true; readonly data: T }
+-  | { readonly ok: false; readonly error: string; readonly challenge?: Challenge; readonly approveUrl?: string }
++  | {
++      readonly ok: false
++      readonly error: string
++      readonly challenge?: Challenge
++      readonly approveUrl?: string
++      readonly approval?: ApprovalEnvelope
++    }
+ 
+ export interface Challenge {
+   readonly id: string
+@@ -43,6 +64,9 @@ export interface ClaimableSlip {
+   readonly decided_by?: string
+ }
+ 
++/** One joined row from the operation log. Fields the door may add are passed through as-is. */
++export type OperationRecord = Record<string, unknown>
++
+ class Unreachable extends Error {}
+ 
+ export function createClient(config: DoorConfig) {
+@@ -61,9 +85,9 @@ export function createClient(config: DoorConfig) {
+   }
+ 
+   /**
+-   * One verb. `slip` is sent as a header when present; on 403 the door may name a challenge, which
+-   * the caller surfaces as a link for a person to open. `timeoutMs` is for the verbs that are
+-   * minutes by nature (a build); everything else keeps the short default.
++   * One verb. `slip` is sent as a header when present; on 403 the door may name a challenge and an
++   * approval, which the caller surfaces as a link for a person to open. `timeoutMs` is for the verbs
++   * that are minutes by nature (a build); everything else keeps the short default.
+    */
+   async function call<T>(
+     verb: string,
+@@ -89,10 +113,39 @@ export function createClient(config: DoorConfig) {
+     const error = typeof body.error === "string" ? body.error : `door-${response.status}`
+     const challenge = body.challenge as Challenge | undefined
+     const approveUrl = typeof body.approve_url === "string" ? body.approve_url : undefined
+-    return { ok: false, error, ...(challenge ? { challenge } : {}), ...(approveUrl ? { approveUrl } : {}) }
++    const approval = body.approval as ApprovalEnvelope | undefined
++    return {
++      ok: false,
++      error,
++      ...(challenge ? { challenge } : {}),
++      ...(approveUrl ? { approveUrl } : {}),
++      ...(approval ? { approval } : {}),
++    }
+   }
+ 
+-  /** Approvals this principal may spend but has not spent. What "was I approved?" asks. */
++  /**
++   * The door's operation log: one record when `id` is given, otherwise the newest `limit` rows. The
++   * caller reads this after approving a change, because the door, not the tool call, runs it.
++   */
++  async function operations(input: { id?: string; limit?: number } = {}): Promise<DoorResult<OperationRecord>> {
++    const path = input.id
++      ? `/v1/operations/${encodeURIComponent(input.id)}`
++      : `/v1/operations${input.limit !== undefined ? `?limit=${encodeURIComponent(String(input.limit))}` : ""}`
++    const response = await request(path)
++    const body = (await response.json().catch(() => ({}))) as Record<string, unknown>
++    if (!response.ok) {
++      const error = typeof body.error === "string" ? body.error : `door-${response.status}`
++      return { ok: false, error }
++    }
++    // The read route returns `{ principal, operation }`; accept a `data` wrapper too. The list keeps
++    // the door's `{ principal, summary, operations }` shape so the summary stays visible.
++    return { ok: true, data: (input.id ? (body.operation ?? body.data ?? body) : body) as OperationRecord }
++  }
++
++  /**
++   * Approvals this principal may spend but has not spent. No tool uses this since the door runs a
++   * one-shot approval itself; kept because it is a harmless read of an endpoint that still exists.
++   */
+   async function slips(since?: number): Promise<ClaimableSlip[]> {
+     const query = since ? `?since=${since}` : ""
+     const response = await request(`/v1/slips${query}`)
+@@ -101,7 +154,7 @@ export function createClient(config: DoorConfig) {
+     return body.slips ?? []
+   }
+ 
+-  return { call, slips }
++  return { call, slips, operations }
+ }
+ 
+ export type Client = ReturnType<typeof createClient>
+diff --git a/src/tools.ts b/src/tools.ts
+index fe0c937..3a03157 100644
+--- a/src/tools.ts
++++ b/src/tools.ts
+@@ -16,9 +16,10 @@
+  * able to report success for something that has not happened, which is why the result carries the
+  * link and the expiry rather than a hopeful message.
+  *
+- * After a person approves, the tool is called again with no slip and the door's pending slip is
+- * found and spent automatically. That is why the tool takes no slip argument: the model should never
+- * be handling authorisation tokens, and a token in a tool call is a token in a transcript.
++ * The tool does not wait and does not spend: it calls the verb once and returns immediately. The door
++ * executes the stored action when a person clicks, and `pc_door_operation` reads the result. That is
++ * why the tool takes no slip argument: the model should never be handling authorisation tokens, and a
++ * token in a tool call is a token in a transcript.
+  *
+  * @api-declaration
+  * tools(client) — the registered tool list
+@@ -32,7 +33,7 @@
+ import { createHash } from "node:crypto"
+ import { existsSync, readFileSync } from "node:fs"
+ 
+-import type { Client, ClaimableSlip } from "./client"
++import type { ApprovalEnvelope, Client } from "./client"
+ 
+ /** The deployment's stacks root as the agent sees it; the door sees the same host tree at /stacks. */
+ const STACKS_ROOT = "/config/workspace/stacks"
+@@ -54,8 +55,8 @@ export interface ToolResult {
+ }
+ 
+ /**
+- * What the host gives a tool. `signal` aborts when the user stops the call, and `progress` shows a
+- * line while a call is still running — both matter here, because a change waits for a person.
++ * What the host gives a tool. `signal` aborts an in-flight request, and `progress` shows a line while
++ * one is running. A change no longer waits for a person, so in practice both are unused by it.
+  */
+ export interface ToolContext {
+   readonly sessionID: string
+@@ -84,176 +85,70 @@ const PATH = {
+ const text = (value: unknown) => JSON.stringify(value, null, 2)
+ 
+ /**
+- * Turn a refused change into something a person can act on. The link is the door's, the expiry is
+- * the door's, and nothing here is invented: if the door did not send a challenge, the tool says the
+- * verb failed and why.
++ * Turn an approval envelope into something a person can act on. The link is the door's, the expiry is
++ * the door's, and nothing here is invented: if the door did not send a link, the tool says the verb
++ * failed and why.
+  */
+-function staged(verb: string, result: { error: string; challenge?: { expires_at: string }; approveUrl?: string }): ToolResult {
+-  if (!result.challenge || !result.approveUrl) {
+-    return { content: `pc-door: ${verb} was refused: ${result.error}` }
+-  }
+-  const expires = new Date(result.challenge.expires_at)
+-  return {
+-    content: [
+-      `Approval needed for ${verb}. Nothing has happened yet.`,
+-      "",
+-      `Open this link to approve it: ${result.approveUrl}`,
+-      `It expires at ${expires.toISOString()} (about ${Math.max(0, Math.round((expires.getTime() - Date.now()) / 60000))} minutes).`,
+-      "",
+-      "The link is answered by a person in a browser through Cloudflare Access. Do not ask for or handle any token.",
+-    ].join("\n"),
+-    metadata: { approval_required: true, approve_url: result.approveUrl, expires_at: result.challenge.expires_at },
++function staged(
++  verb: string,
++  subject: string | undefined,
++  result: {
++    error: string
++    challenge?: { id: string; expires_at: string }
++    approveUrl?: string
++    approval?: ApprovalEnvelope
++  },
++): ToolResult {
++  const approval = result.approval
++  const url = approval?.url ?? result.approveUrl
++  const expiresAt = approval?.expires_at ?? result.challenge?.expires_at
++  if (!url || !expiresAt) {
++    return { content: `pc-door: ${verb} was refused: ${result.error}`, metadata: { error: result.error } }
+   }
+-}
+-
+-/** How often the plugin asks the door whether a person has answered. */
+-const POLL_MS = 2_000
+-/** A short grace after the challenge expires, so a click at the last second still lands. */
+-const GRACE_MS = 5_000
+-/** The longest a tool call will wait for a person, regardless of the challenge's own expiry. */
+-const MAX_WAIT_MS = 15 * 60_000
+-
+-/**
+- * Wait for a person to answer the challenge, then spend it.
+- *
+- * The door cannot run anything on approval — that is the point, since a door that acts on its own is
+- * a door with a standing capability. So the waiting belongs here, in the caller: the tool call stays
+- * open while the person reads the page, and completes when they click. Without this the user approves
+- * and sees nothing happen, which is what happened the first time this was tried by hand.
+- *
+- * It gives up on its own: the challenge's own expiry is the deadline, so a call cannot hang forever,
+- * and an abort (the user stopping the call) ends it immediately. It never spends an approval it did
+- * not just watch appear, because `since` is the moment this call started staging.
+- */
+-async function waitForApproval(input: {
+-  client: Client
+-  verb: string
+-  subject?: string
+-  /** Shown in every progress update: the link is the whole point of the wait, and progress is the
+-   *  only surface visible before the tool returns. */
+-  approveUrl?: string
+-  since: number
+-  until: number
+-  signal?: AbortSignal
+-  progress?: (update: Record<string, unknown>) => Promise<void>
+-  maxWait: number
+-  pollMs: number
+-}): Promise<ClaimableSlip | undefined> {
+-  // The challenge's own expiry gets a small grace, so a click at the last second still lands. The
+-  // caller's own bound does not: maxWait is a limit, and stretching it by the grace would make it no
+-  // limit at all (found by a test that asked for 500ms and waited 5.5s).
+-  const byChallenge = input.until + GRACE_MS
+-  const byCaller = Date.now() + input.maxWait
+-  const deadline = Math.min(byChallenge, byCaller)
+-  let announced = 0
+-
+-  while (Date.now() < deadline) {
+-    if (input.signal?.aborted) return undefined
+ 
+-    const claimable = await input.client.slips(input.since).catch(() => [] as ClaimableSlip[])
+-    const found = claimable.find(
+-      (slip) => slip.verb === input.verb && (slip.subject ?? undefined) === (input.subject ?? undefined),
+-    )
+-    if (found) return found
+-
+-    const remaining = Math.max(0, Math.round((deadline - Date.now()) / 1000))
+-    // Once a second at most: the host shows this, and a progress line that updates constantly is
+-    // noise on a screen a person is reading.
+-    if (input.progress && Math.floor(remaining / 5) !== announced) {
+-      announced = Math.floor(remaining / 5)
+-      await input.progress({
+-        message: input.approveUrl
+-          ? `approval needed: ${input.approveUrl} — ${remaining}s left`
+-          : `waiting for approval — ${remaining}s left`,
+-      }).catch(() => undefined)
+-    }
++  const named = approval?.subject ?? subject
++  const label = named ? `${verb} ${named}` : verb
++  const expires = new Date(expiresAt)
++  const minutes = Math.max(0, Math.round((expires.getTime() - Date.now()) / 60_000))
++  const operationId = approval?.operation_id
++  const lines = [
++    `Approval needed for ${verb}. Nothing has run yet.`,
++    "",
++    `[Approve ${label}](${url})`,
++    "",
++    `The door runs it when you click. It expires at ${expires.toISOString()} (about ${minutes} minutes). No need to call again.`,
++  ]
++  if (operationId) lines.push(`Use pc_door_operation with id ${operationId} to see the result.`)
+ 
+-    await new Promise((resolve) => setTimeout(resolve, input.pollMs))
++  // Undefined metadata keys are not JSON; omit an absent id rather than send `undefined`.
++  const approvalId = approval?.id ?? result.challenge?.id
++  return {
++    content: lines.join("\n"),
++    metadata: {
++      approval_required: true,
++      approval_url: url,
++      expires_at: expiresAt,
++      ...(approvalId ? { approval_id: approvalId } : {}),
++      ...(operationId ? { operation_id: operationId } : {}),
++    },
+   }
+-  return undefined
+ }
+ 
+-export interface ToolsOptions {
+-  /** Overrides for tests: the real values are tens of seconds and minutes. */
+-  readonly pollMs?: number
+-  readonly maxWaitMs?: number
+-}
+-
+-export function tools(client: Client, options: ToolsOptions = {}): readonly DoorTool[] {
+-  const pollMs = options.pollMs ?? POLL_MS
+-  const maxWaitMs = options.maxWaitMs ?? MAX_WAIT_MS
++export function tools(client: Client): readonly DoorTool[] {
+   /**
+-   * A change: spend a pending approval if there is one, otherwise stage a challenge and wait for it.
+-   * Both paths go through the door; this function never decides that something is allowed. The wait
+-   * is what makes the link feel like a button: the call stays open, the progress line ticks, and the
+-   * action runs when the person clicks.
++   * A change: call the verb once. This function never decides that something is allowed, and it never
++   * spends an approval or waits for one. A red verb returns the approval link; the door runs the
++   * stored action when a person clicks, and `pc_door_operation` reports the result.
+    */
+   const change =
+     (verb: string, subject: (input: any) => string | undefined, timeoutMs?: number) =>
+-    async (input: any, context: ToolContext): Promise<ToolResult> => {
++    async (input: any, _context: ToolContext): Promise<ToolResult> => {
+       const name = subject(input)
+       const args = { ...input }
+-      const since = Number.isFinite(input?.since) ? Number(input.since) : undefined
+-
+-      // Was this approved since the caller last asked? The door only returns slips for this
+-      // principal, so this cannot pick up someone else's.
+-      const claimable = await client.slips(since)
+-      const usable = claimable.find((slip) => slip.verb === verb && (slip.subject ?? undefined) === (name ?? undefined))
+-      if (usable) {
+-        const spent = await client.call(verb, args, usable.id, timeoutMs)
+-        if (spent.ok) return { content: text(spent.data), metadata: { approved_by: usable.decided_by ?? "a person" } }
+-      }
+ 
+-      // Nothing pending: stage it. `startedAt` bounds the wait below, so an approval that already
+-      // existed before this call cannot be mistaken for one this person just gave.
+-      const startedAt = Date.now()
+       const result = await client.call(verb, args, undefined, timeoutMs)
+       if (result.ok) return { content: text(result.data) }
+-      if (!result.challenge || !result.approveUrl) return staged(verb, result)
+-
+-      const opened = staged(verb, result)
+-      // The call stays open from here: the person reads the link and clicks, and this returns when
+-      // they do. Saying so is the whole difference from "I approved it and nothing happened".
+-      const openedWaiting = {
+-        ...opened,
+-        content: `${opened.content}\n\nThis call is waiting for that approval. Approve it and the action runs; you do not need to call again.`,
+-      }
+-      // The link must be *in* the progress line, not only in `content`. `content` is not shown until
+-      // the call returns, and the call returns when the approval expires — so "open the link above"
+-      // pointed at a link the person could not see yet. That is why the approval pop-up never
+-      // appeared (2026-12-07). The progress line is the only thing visible during the wait.
+-      await context.progress?.({ message: `approval needed: ${result.approveUrl} — waiting for it` }).catch(() => undefined)
+-
+-      const approved = await waitForApproval({
+-        client,
+-        verb,
+-        ...(name ? { subject: name } : {}),
+-        approveUrl: result.approveUrl,
+-        since: startedAt,
+-        until: Date.parse(result.challenge.expires_at),
+-        maxWait: maxWaitMs,
+-        pollMs,
+-        ...(context.signal ? { signal: context.signal } : {}),
+-        ...(context.progress ? { progress: context.progress } : {}),
+-      })
+-
+-      if (!approved) {
+-        // Timed out, or the user stopped the call. Say which, and keep the link: the approval may
+-        // still land, and a person who approved just after the call ended should not have to guess.
+-        return {
+-          content: `${openedWaiting.content}\n\nIt was not approved in time. Nothing happened. If you approved it just after this returned, call this tool again with the same arguments.`,
+-          metadata: { ...opened.metadata, approval_wait: "timed-out" },
+-        }
+-      }
+-
+-      const spent = await client.call(verb, args, approved.id)
+-      if (spent.ok) {
+-        return {
+-          content: text(spent.data),
+-          metadata: { approved_by: approved.decided_by ?? "a person" },
+-        }
+-      }
+-      return { content: `pc-door: ${verb} was approved but could not run: ${spent.error}`, metadata: { approval_error: spent.error } }
++      return staged(verb, name, result)
+     }
+ 
+   return [
+@@ -345,7 +240,6 @@ export function tools(client: Client, options: ToolsOptions = {}): readonly Door
+         type: "object",
+         properties: {
+           name: { type: "string", description: "Container name." },
+-          since: { type: "number", description: "Optional epoch ms; only approvals decided after this are used." },
+         },
+         required: ["name"],
+         additionalProperties: false,
+@@ -361,7 +255,6 @@ export function tools(client: Client, options: ToolsOptions = {}): readonly Door
+         type: "object",
+         properties: {
+           name: { type: "string", description: "Container name." },
+-          since: { type: "number", description: "Optional epoch ms; only approvals decided after this are used." },
+         },
+         required: ["name"],
+         additionalProperties: false,
+@@ -422,7 +315,6 @@ export function tools(client: Client, options: ToolsOptions = {}): readonly Door
+         type: "object",
+         properties: {
+           name: { type: "string", description: "Container name." },
+-          since: { type: "number", description: "Optional epoch ms; only approvals decided after this are used." },
+         },
+         required: ["name"],
+         additionalProperties: false,
+@@ -433,12 +325,11 @@ export function tools(client: Client, options: ToolsOptions = {}): readonly Door
+     {
+       name: "pc_door_compose_recreate",
+       description:
+-        "Recreate a stack from the compose file already on disk. Writes nothing and renders nothing, so it works on a stack with no spec.json. Red: opens an approval, because the compose file is a capability the caller may be able to write; a person starts it. Use it to apply a hand-edited compose file, or to bring up a stack the door does not render.",
++        "Recreate a stack from the compose file already on disk. Writes nothing and renders nothing, so it works on a stack with no spec.json. Red: opens an approval, because the compose file is a capability the caller may be able to write; the door runs it when a person clicks. Use it to apply a hand-edited compose file, or to bring up a stack the door does not render.",
+       input: {
+         type: "object",
+         properties: {
+           stack: { type: "string", description: "Directory name under the door's stacks root." },
+-          since: { type: "number", description: "Optional epoch ms; only approvals decided after this are used." },
+         },
+         required: ["stack"],
+         additionalProperties: false,
+@@ -449,7 +340,7 @@ export function tools(client: Client, options: ToolsOptions = {}): readonly Door
+     {
+       name: "pc_door_compose_build",
+       description:
+-        "Build a stack's images from the compose file on disk. Red: opens an approval bound to the compose file's SHA-256, because the file is a capability the caller may be able to write. Starts nothing; the next recreate uses the result. The digest is computed from the stack's compose.yaml/docker-compose.yml when omitted. A build can take minutes, so this call waits for it.",
++        "Build a stack's images from the compose file on disk. Red: opens an approval bound to the compose file's SHA-256, because the file is a capability the caller may be able to write. Starts nothing; the next recreate uses the result. The digest is computed from the stack's compose.yaml/docker-compose.yml when omitted. Opens an approval and returns the link immediately; the door runs the build when a person clicks, so read the result with pc_door_operation.",
+       input: {
+         type: "object",
+         properties: {
+@@ -458,7 +349,6 @@ export function tools(client: Client, options: ToolsOptions = {}): readonly Door
+             type: "string",
+             description: "Optional SHA-256 of the compose file. Computed from the stack tree when omitted.",
+           },
+-          since: { type: "number", description: "Optional epoch ms; only approvals decided after this are used." },
+         },
+         required: ["stack"],
+         additionalProperties: false,
+@@ -473,7 +363,7 @@ export function tools(client: Client, options: ToolsOptions = {}): readonly Door
+     {
+       name: "pc_door_compose_run",
+       description:
+-        "Run one service declared in the stack's compose file, detached, with no command override: the service's own entrypoint is the job. Red: opens an approval bound to the compose file's SHA-256. Returns the container name; read its logs with pc_door_container_logs, inspect it with pc_door_container_inspect, and remove it with pc_door_container_remove when done. Put the job under a profile so a normal up does not start it. The digest is computed from the stack's compose file when omitted.",
++        "Run one service declared in the stack's compose file, detached, with no command override: the service's own entrypoint is the job. Red: opens an approval bound to the compose file's SHA-256 and returns the link immediately; the door runs it when a person clicks. Once it has run, read the operation with pc_door_operation, read the container's logs with pc_door_container_logs, and remove it with pc_door_container_remove when done. Put the job under a profile so a normal up does not start it. The digest is computed from the stack's compose file when omitted.",
+       input: {
+         type: "object",
+         properties: {
+@@ -483,7 +373,6 @@ export function tools(client: Client, options: ToolsOptions = {}): readonly Door
+             type: "string",
+             description: "Optional SHA-256 of the compose file. Computed from the stack tree when omitted.",
+           },
+-          since: { type: "number", description: "Optional epoch ms; only approvals decided after this are used." },
+         },
+         required: ["stack", "service"],
+         additionalProperties: false,
+@@ -498,14 +387,8 @@ export function tools(client: Client, options: ToolsOptions = {}): readonly Door
+     {
+       name: "pc_door_deploy_self",
+       description:
+-        "Rebuild and replace the door itself, from its own source. This is a change: it opens an approval and waits. The door cannot replace the process it runs in, so it queues the request for a separate deployer, which rebuilds and restarts it. Nothing is built until a person approves.",
+-      input: {
+-        type: "object",
+-        properties: {
+-          since: { type: "number", description: "Optional epoch ms; only approvals decided after this are used." },
+-        },
+-        additionalProperties: false,
+-      },
++        "Rebuild and replace the door itself, from its own source. This is a change: it opens an approval and returns the link; the door runs it when a person clicks. The door cannot replace the process it runs in, so it queues the request for a separate deployer, which rebuilds and restarts it. Nothing is built until a person approves.",
++      input: { type: "object", properties: {}, additionalProperties: false },
+       options: { codemode: false },
+       execute: change("deploy_self", () => "pc-door"),
+     },
+@@ -530,6 +413,29 @@ export function tools(client: Client, options: ToolsOptions = {}): readonly Door
+         return { content: result.ok ? text(result.data) : `pc-door: ${result.error}` }
+       },
+     },
++    {
++      name: "pc_door_operation",
++      description:
++        "Read the door's operation record. After approving a change, call this with the operation id from the approval to see whether it ran. Pass an id for one operation, or only limit to list recent ones. Read-only.",
++      input: {
++        type: "object",
++        properties: {
++          id: { type: "string", description: "Operation id from an approval (op_...). Omit to list recent operations." },
++          limit: { type: "number", description: "How many recent operations to list." },
++        },
++        additionalProperties: false,
++      },
++      options: { codemode: false },
++      execute: async (input) => {
++        const id = typeof input?.id === "string" && input.id ? input.id : undefined
++        const limit = typeof input?.limit === "number" ? input.limit : undefined
++        const result = await client.operations({
++          ...(id ? { id } : {}),
++          ...(limit !== undefined ? { limit } : {}),
++        })
++        return { content: result.ok ? text(result.data) : `pc-door: ${result.error}` }
++      },
++    },
+     {
+       name: "pc_door_compose_plan",
+       description:
+@@ -554,7 +460,6 @@ export function tools(client: Client, options: ToolsOptions = {}): readonly Door
+         type: "object",
+         properties: {
+           stack: { type: "string", description: "Stack directory with a spec.json." },
+-          since: { type: "number", description: "Optional epoch ms; only approvals decided after this are used." },
+         },
+         required: ["stack"],
+         additionalProperties: false,
+@@ -570,7 +475,6 @@ export function tools(client: Client, options: ToolsOptions = {}): readonly Door
+         type: "object",
+         properties: {
+           stack: { type: "string", description: "Stack directory name." },
+-          since: { type: "number", description: "Optional epoch ms; only approvals decided after this are used." },
+         },
+         required: ["stack"],
+         additionalProperties: false,
+diff --git a/test/tools.test.ts b/test/tools.test.ts
+index 0f8335f..422f212 100644
+--- a/test/tools.test.ts
++++ b/test/tools.test.ts
+@@ -5,24 +5,39 @@ import { tools } from "../src/tools"
+ 
+ /**
+  * A stand-in door. It records what the plugin sent, so the tests assert on the wire shape rather
+- * than on the plugin's own bookkeeping: the header is what the real door reads, and a test that only
+- * checked an object would pass while the request was wrong.
++ * than on the plugin's own bookkeeping: the header and the path are what the real door reads, and a
++ * test that only checked an object would pass while the request was wrong.
+  *
+- * `slips` is a function so a test can make an approval appear mid-wait, which is the behaviour this
+- * plugin exists to provide.
++ * Approval is answered by the door when a person clicks, so nothing here ever makes a slip appear
++ * mid-call: a red verb gets one request and an envelope, and the test asserts there is no polling.
+  */
+ function fakeDoor(handlers: {
+   call?: (verb: string, args: unknown, slip?: string) => { status: number; body: unknown }
+-  slips?: () => unknown
+-}) {
++  operations?: (id?: string, limit?: number) => { status: number; body: unknown }
++} = {}) {
+   const seen: Array<{ verb: string; args: unknown; slip?: string }> = []
++  const paths: string[] = []
+   const server = Bun.serve({
+     port: 0,
+     async fetch(request) {
+       const url = new URL(request.url)
++      paths.push(`${url.pathname}${url.search}`)
++
+       if (url.pathname === "/v1/slips") {
+-        return Response.json(handlers.slips?.() ?? { slips: [] })
++        // A request here would be the old poll. Answer it, but the tests assert it is never made.
++        return Response.json({ slips: [] })
++      }
++
++      if (url.pathname === "/v1/operations" || url.pathname.startsWith("/v1/operations/")) {
++        const id = url.pathname.startsWith("/v1/operations/")
++          ? decodeURIComponent(url.pathname.slice("/v1/operations/".length))
++          : undefined
++        const limitParam = url.searchParams.get("limit")
++        const limit = limitParam === null ? undefined : Number(limitParam)
++        const result = handlers.operations?.(id, limit) ?? { status: 200, body: { data: [] } }
++        return Response.json(result.body, { status: result.status })
+       }
++
+       const verb = url.pathname.replace("/v1/", "")
+       const args = request.method === "POST" ? await request.json().catch(() => ({})) : {}
+       const slip = request.headers.get("x-door-slip") ?? undefined
+@@ -34,18 +49,34 @@ function fakeDoor(handlers: {
+   return {
+     client: createClient({ baseUrl: `http://127.0.0.1:${server.port}`, token: "test-token" }),
+     seen,
++    paths,
+     stop: () => server.stop(true),
+   }
+ }
+ 
+-const fast = { pollMs: 10, maxWaitMs: 500 }
+ const byName = (list: ReturnType<typeof tools>, name: string) => list.find((tool) => tool.name === name)!
+ 
+-const challengeBody = (expiresInMs = 600_000) => ({
+-  error: "approval-required",
+-  challenge: { id: "sl_1", nonce: "n", expires_at: new Date(Date.now() + expiresInMs).toISOString() },
+-  approve_url: "https://door.aianvil.app/approve/n",
+-})
++const expiresAt = () => new Date(Date.now() + 600_000).toISOString()
++
++/** The envelope a red verb returns: an approval the door will run when a person clicks. */
++const approvalBody = (verb = "container_restart", subject = "traefik") => {
++  const expires = expiresAt()
++  return {
++    ok: false,
++    error: "approval-required",
++    challenge: { id: "sl_1", nonce: "n", expires_at: expires },
++    approve_url: "https://door.aianvil.app/approve/n",
++    approval: {
++      id: "sl_1",
++      operation_id: "op_1",
++      verb,
++      subject,
++      url: "https://door.aianvil.app/approve/n",
++      expires_at: expires,
++      args_hash: "abc123",
++    },
++  }
++}
+ 
+ describe("pc-door tools", () => {
+   test("a read runs immediately and returns the door's data", async () => {
+@@ -60,114 +91,139 @@ describe("pc-door tools", () => {
+     }
+   })
+ 
+-  test("a change nobody approves waits, then gives up and keeps the link", async () => {
+-    const door = fakeDoor({ call: () => ({ status: 403, body: challengeBody() }) })
++  test("a red change returns the Markdown link immediately and calls the door once", async () => {
++    const door = fakeDoor({ call: () => ({ status: 403, body: approvalBody() }) })
+     try {
+-      const tool = byName(tools(door.client, fast), "pc_door_restart")
++      const tool = byName(tools(door.client), "pc_door_restart")
+       const started = Date.now()
+       const result = await tool.execute({ name: "traefik" }, { sessionID: "s" })
+-      expect(Date.now() - started).toBeGreaterThanOrEqual(400)
+-      // Timed out: nothing ran, and the link survives so the person can still approve it.
+-      expect(result.content).toContain("not approved in time")
+-      expect(result.content).toContain("https://door.aianvil.app/approve/n")
+-      expect(result.metadata?.approval_wait).toBe("timed-out")
+-      expect(door.seen.every((entry) => entry.slip === undefined)).toBe(true)
++
++      // Immediate: no wait for a person, no retry after one.
++      expect(Date.now() - started).toBeLessThan(1_000)
++      expect(door.seen).toHaveLength(1)
++      expect(door.seen[0]).toEqual({ verb: "container_restart", args: { name: "traefik" } })
++
++      // The old poll is gone: no /v1/slips lookup on any path.
++      expect(door.paths.some((path) => path.startsWith("/v1/slips"))).toBe(false)
++
++      expect(result.content).toContain("Approval needed for container_restart. Nothing has run yet.")
++      expect(result.content).toContain("[Approve container_restart traefik](https://door.aianvil.app/approve/n)")
++      expect(result.content).toContain("The door runs it when you click.")
++      expect(result.content).toContain("No need to call again.")
++      expect(result.content).toContain("Use pc_door_operation with id op_1 to see the result.")
++
++      expect(result.metadata).toEqual({
++        approval_required: true,
++        approval_url: "https://door.aianvil.app/approve/n",
++        approval_id: "sl_1",
++        operation_id: "op_1",
++        expires_at: expect.any(String),
++      })
+     } finally {
+       door.stop()
+     }
+   })
+ 
+-  test("a change approved while the call is open finishes the call", async () => {
+-    // The approval appears only after the first poll, which is exactly the case this exists for:
+-    // the person clicks while the tool call is still open.
+-    let polls = 0
++  test("a change that runs green returns the door's data as before", async () => {
+     const door = fakeDoor({
+-      slips: () => {
+-        polls += 1
+-        return polls < 2
+-          ? { slips: [] }
+-          : { slips: [{ id: "sl_ok", verb: "container_restart", subject: "traefik", expires_at: "2030-01-01T00:00:00Z", decided_by: "j@x.com" }] }
+-      },
+-      call: (_verb, _args, slip) =>
+-        slip ? { status: 200, body: { data: { container: "traefik", action: "restart" } } } : { status: 403, body: challengeBody() },
++      call: () => ({ status: 200, body: { data: { container: "traefik", action: "restart" } } }),
+     })
+     try {
+-      const tool = byName(tools(door.client, fast), "pc_door_restart")
+-      const result = await tool.execute({ name: "traefik" }, { sessionID: "s" })
+-      expect(result.content).toContain("restart")
+-      expect(result.metadata?.approved_by).toBe("j@x.com")
+-      expect(door.seen.some((entry) => entry.slip === "sl_ok")).toBe(true)
++      const result = await byName(tools(door.client), "pc_door_restart").execute(
++        { name: "traefik" },
++        { sessionID: "s" },
++      )
++      expect(result.content).toContain('"action": "restart"')
++      expect(result.metadata).toBeUndefined()
+     } finally {
+       door.stop()
+     }
+   })
+ 
+-  test("an abort ends the wait without spending anything", async () => {
+-    const door = fakeDoor({ call: () => ({ status: 403, body: challengeBody() }) })
++  test("pc_door_operation reads one operation by id", async () => {
++    const door = fakeDoor({
++      operations: (id) => ({
++        status: 200,
++        body: {
++          principal: "opencode2",
++          operation: {
++            id,
++            op_id: id,
++            verb: "container_restart",
++            subject: "traefik",
++            outcome: "ok",
++            detail: "container restarted",
++            duration_ms: 1234,
++            authority: { kind: "approval", id: "sl_1" },
++          },
++        },
++      }),
++    })
+     try {
+-      const controller = new AbortController()
+-      const tool = byName(tools(door.client, { pollMs: 50, maxWaitMs: 60_000 }), "pc_door_restart")
+-      const running = tool.execute({ name: "traefik" }, { sessionID: "s", signal: controller.signal })
+-      setTimeout(() => controller.abort(), 80)
+-      const result = await running
+-      expect(result.metadata?.approval_wait).toBe("timed-out")
+-      expect(door.seen.every((entry) => entry.slip === undefined)).toBe(true)
++      const result = await byName(tools(door.client), "pc_door_operation").execute(
++        { id: "op_1" },
++        { sessionID: "s" },
++      )
++      expect(door.paths).toContain("/v1/operations/op_1")
++      expect(result.content).toContain('"outcome": "ok"')
++      expect(result.content).toContain('"detail": "container restarted"')
++      expect(result.content).toContain('"duration_ms": 1234')
++      expect(result.content).toContain('"authority"')
++      expect(result.content).toContain('"id": "sl_1"')
+     } finally {
+       door.stop()
+     }
+   })
+ 
+-  test("a change that was already approved is spent without waiting", async () => {
++  test("pc_door_operation lists recent operations with a limit", async () => {
+     const door = fakeDoor({
+-      slips: () => ({ slips: [{ id: "sl_approved", verb: "container_restart", subject: "traefik", expires_at: "2030-01-01T00:00:00Z" }] }),
+-      call: (_verb, _args, slip) =>
+-        slip ? { status: 200, body: { data: { container: "traefik", action: "restart" } } } : { status: 403, body: { error: "approval-required" } },
++      operations: () => ({
++        status: 200,
++        body: {
++          principal: "opencode2",
++          summary: { ok: 1, refused: 1 },
++          operations: [
++            { id: "op_2", outcome: "refused", detail: "grant gone", duration_ms: 0 },
++            { id: "op_1", outcome: "ok", detail: "done", duration_ms: 42 },
++          ],
++        },
++      }),
+     })
+     try {
+-      const tool = byName(tools(door.client, fast), "pc_door_restart")
+-      const started = Date.now()
+-      const result = await tool.execute({ name: "traefik" }, { sessionID: "s" })
+-      // No waiting: it found the approval on the first check.
+-      expect(Date.now() - started).toBeLessThan(400)
+-      expect(result.content).toContain("restart")
++      const result = await byName(tools(door.client), "pc_door_operation").execute(
++        { limit: 5 },
++        { sessionID: "s" },
++      )
++      expect(door.paths).toContain("/v1/operations?limit=5")
++      expect(result.content).toContain('"id": "op_2"')
++      expect(result.content).toContain('"outcome": "refused"')
++      expect(result.content).toContain('"detail": "grant gone"')
+     } finally {
+       door.stop()
+     }
+   })
+ 
+-  test("an approval for one container is not spent on another", async () => {
+-    let polls = 0
++  test("an operation read failure is reported, not hidden", async () => {
+     const door = fakeDoor({
+-      slips: () => {
+-        polls += 1
+-        return { slips: [{ id: "sl_traefik", verb: "container_restart", subject: "traefik", expires_at: "2030-01-01T00:00:00Z" }] }
+-      },
+-      call: (_verb, _args, slip) =>
+-        slip ? { status: 200, body: { data: { ok: true } } } : { status: 403, body: challengeBody(200) },
++      operations: () => ({ status: 404, body: { error: "unknown-operation" } }),
+     })
+     try {
+-      const tool = byName(tools(door.client, fast), "pc_door_restart")
+-      const result = await tool.execute({ name: "immich_server" }, { sessionID: "s" })
+-      // The traefik approval does not cover immich: it must stage and wait, never spend it.
+-      expect(result.metadata?.approval_wait).toBe("timed-out")
+-      expect(door.seen.some((entry) => entry.slip === "sl_traefik")).toBe(false)
+-      expect(polls).toBeGreaterThan(1)
++      const result = await byName(tools(door.client), "pc_door_operation").execute(
++        { id: "op_missing" },
++        { sessionID: "s" },
++      )
++      expect(result.content).toContain("unknown-operation")
+     } finally {
+       door.stop()
+     }
+   })
+ 
+-  test("the slip is never in the body, so the model cannot see or replay it", async () => {
+-    const door = fakeDoor({
+-      slips: () => ({ slips: [{ id: "sl_approved", verb: "container_restart", subject: "traefik", expires_at: "2030-01-01T00:00:00Z" }] }),
+-      call: (_verb, _args, slip) => (slip ? { status: 200, body: { data: { ok: true } } } : { status: 403, body: { error: "approval-required" } }),
+-    })
++  test("a change is never given a slip, so the model cannot see or replay one", async () => {
++    const door = fakeDoor({ call: () => ({ status: 403, body: approvalBody() }) })
+     try {
+-      await byName(tools(door.client, fast), "pc_door_restart").execute({ name: "traefik" }, { sessionID: "s" })
+-      const spend = door.seen.find((entry) => entry.slip === "sl_approved")
+-      expect(spend).toBeDefined()
+-      expect(JSON.stringify(spend?.args)).not.toContain("sl_approved")
+-      expect(spend?.args).toEqual({ name: "traefik" })
++      await byName(tools(door.client), "pc_door_restart").execute({ name: "traefik" }, { sessionID: "s" })
++      expect(door.seen.every((entry) => entry.slip === undefined)).toBe(true)
++      expect(JSON.stringify(door.seen[0]?.args)).not.toContain("sl_1")
+     } finally {
+       door.stop()
+     }
