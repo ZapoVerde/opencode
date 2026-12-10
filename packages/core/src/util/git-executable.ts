@@ -51,9 +51,12 @@ export function resolveGitExecutable(
   )
 }
 
-export const gitExecutable = lazy(() =>
-  resolveGitExecutable(
+export const gitExecutable = lazy(() => {
+  // A bare `git` works through the shell's PATH but not through every process spawner (the shell
+  // classifier spawns git before the command runs), so resolve the local binary once.
+  if (process.platform === "linux") return which("git") ?? "git"
+  return resolveGitExecutable(
     process.platform,
     process.platform === "win32" || process.platform === "darwin" ? which("git") : null,
-  ),
-)
+  )
+})
