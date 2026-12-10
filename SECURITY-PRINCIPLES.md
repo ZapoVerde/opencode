@@ -89,6 +89,22 @@ Backups, old volumes, and the old stack are part of protection, not an afterthou
 
 When the code cannot meet a principle, the principle stays and the gap is a ticket. The register records the chosen posture; the deviations record where the implementation is short. The principles are not edited to accommodate a deviation; if they are, the next reader has no way to tell which sentence is true.
 
+### 11. Autonomy Is the Default; Gate Only the Worst Outcome
+
+The agent exists to act. A card is a cost paid by the person, not a safety property: a prompt for a reversible mistake teaches the person to click through, and that habit is what fails on the one card that matters.
+
+The policy therefore asks only when the outcome is one of:
+
+- irreversible loss of unique data — a live volume or database, untracked work with no backup, rewritten history, a deleted remote;
+- credential exposure — plaintext keys, tokens, or secret contents leaving their boundary;
+- a change to the authority — policy, grants, plugin, record, or the path that deploys them;
+- an unrecoverable remote side effect — force push, protected branch, publish, remote delete;
+- loss of the record or the recovery path — the audit, the backups, the ability to regain control.
+
+Everything else runs, is recorded, and is made recoverable: trash for deletes, git for tracked edits, branch scope for pushes, backups for data. A rule that cannot name one of these outcomes is not a gate; it is accident prevention, and it belongs in the allow-and-record set or behind a recovery mechanism.
+
+This is the test for every rule: name the worst outcome, or remove the ask.
+
 ---
 
 ## The Register — Seed
@@ -105,9 +121,11 @@ The chosen posture for the operations identified so far. This is policy, not a r
 | Compose build / run | allow on the file's own terms | a declared service, no caller command |
 | Compose recreate | gate | it starts a file the caller may write |
 | Stop / remove / restart | allow; the authority itself gated | reversible, except when it removes the ability to undo |
-| Delete | scope | scratch is cheap; live data is not |
+| Delete | scope by blast radius; recover | scratch and `.tmp` are cheap; tracked work is git-restorable; live data is not |
 | Exec / daemon socket | prevent | host root |
-| Publish / mutate GitHub | gate | visible and hard to undo |
+| Read GitHub state | allow + record | read-only; it changes nothing remote |
+| Push commits | scope by branch; gate protected | a feature branch is revertible; main, force, delete and mirror are not |
+| Publish / mutate GitHub | gate | merges, publishes and remote deletes are visible and hard to undo |
 | DB migration / restore | gate + recover | schema and data |
 | Change the authority (policy, grants, plugin, record) | prevent; operator-only | the governor |
 | Approve / issue a grant | operator-only | the authority |
@@ -118,7 +136,6 @@ The chosen posture for the operations identified so far. This is policy, not a r
 
 These are violations of the principles, not principles. Each is a ticket; the principles are not softened to match.
 
-- `tick_8a329d211a8f46e18299` — permission decisions are not fully auditable: `permissions.jsonl` records only asks, so an auto-allow or a policy denial leaves no rule, cause, or scope behind.
 - `tick_402504233dc0410aa3a2` — the OC server still runs from agent-writable source; a self-restart can apply a rewrite. The door remains the boundary; OC’s own permissions are advisory until the server is pinned or its source is read-only.
 - `tick_cbaa974c8ae243ecb14b` — `compose_recreate` is red but its approval is not digest-bound; it obeys whatever file is on disk at execution.
 - `tick_f0107c111a444bd0a28b` — the deploy needs a terminal because key and socket work are coupled.
@@ -137,6 +154,7 @@ A red action is only a control if the person can answer it. When one is required
 
 - **New operation:** add a row to the register with a posture. If the measure does not exist, open a ticket; if the risk is accepted, say so and why.
 - **New verb or rule:** cite the operation class. A verb or rule with no class is unfinished.
+- **New ask:** name the worst outcome from Principle 11 that it prevents. If it cannot, the ask is a bug in the policy, not a principle.
 - **New deviation:** add it with a ticket. Do not weaken a principle to make the code look compliant.
 - **When the register grows:** move it to a machine-readable file and have the door and the OC policy tests cite the same IDs. Until then, this table is the source of truth.
 
