@@ -128,9 +128,9 @@ These are violations of the principles, not principles. Each is a ticket; the pr
 
 A red action is only a control if the person can answer it. When one is required:
 
-- Put the approval URL in the message as a **normal clickable link**, not a code block and not a bare paste. A link that has to be copied is a link that gets missed.
+- The tool returns the door's approval URL and operation id immediately. Put the URL in the message as a **normal clickable link**, not a code block and not a bare paste. A link that has to be copied is a link that gets missed.
 - Say in one sentence what it authorizes and what will change. The link answers the action; the sentence tells the person what they are answering.
-- The call waits for the click. If the challenge expires, offer a fresh link and say plainly that nothing ran. Never imply the action happened before it did.
+- The door runs the stored action once when the person clicks. Do not start a watcher, poll for the approval, spend a slip, or call the verb again. Read the result with `pc_door_operation` using the operation id from the approval. If the challenge expires, offer a fresh link and say plainly that nothing ran. Never imply the action ran before the operation record says so.
 - A grant is capability, not approval. When someone asks “do you have a grant?”, the answer is yes for the verb and no for the red action; the click is still required.
 
 ## Maintaining This Document
