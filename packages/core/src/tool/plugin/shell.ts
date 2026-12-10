@@ -8,6 +8,7 @@ import type { Shell as ShellSchema } from "@opencode/schema/shell"
 import { Tool } from "@opencode/schema/tool"
 import path from "path"
 import { Clock, Deferred, Effect, Exit, Fiber, Option, Result, Schema, Stream, Struct } from "effect"
+import { ChildProcess } from "effect/process"
 import { Agent } from "../../agent.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -23,12 +24,14 @@ import { Session } from "../../session.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { Shell } from "../../shell.js"
+import { ShellClassify } from "../../shell/classify.js"
 import { ShellParse } from "../../shell/parse.js"
 import { ShellPermissions } from "../../shell/permissions.js"
 import { ShellScan } from "../../shell/scan.js"
 import { PermissionSecret } from "../../permission/secret.js"
 import { ShellSelect } from "../../shell/select.js"
 import { ShellResult } from "../../shell/result.js"
+import { gitExecutable } from "../../util/git-executable.js"
 import { toolFailure } from "../runtime.js"
 
 export const name = "shell"
@@ -384,33 +387,88 @@ export const Plugin = {
           return Permission.Policy.fromRules(agent?.permissions ?? [], session.permissions ?? [])
         }),
       })
-      const shared = Permission.invocation(context)
-      // Denies settle across the whole script before anything is staged, so a later `sudo` cannot
-      // leave an earlier `rm` card waiting for an answer that can never be spent.
-      yield* Effect.forEach(
-        requests,
-        (request) => permission.assertNotDenied({ ...request, ...shared }),
-        { discard: true },
-      )
-      yield* Effect.forEach(
-        requests,
-        (request) => permission.assert({ ...request, ...shared }),
-        { discard: true },
-      )
-      // The shell decision comes first, so a denied command never asks about files it would have touched, and never
-      // pays for the second scan. `ShellPermissions` already scanned this command once; this scan exists because only
-      // the local scanner records redirect targets and named file words, which upstream's request derivation drops.
+      // `ShellPermissions` already scanned this command once; this scan exists because only the local
+      // scanner records redirect targets and named file words, which upstream's request derivation drops.
+      // It runs before the deny pass because both the narrowed actions and the delete targets come from it.
       const named: string[] = []
       const namedByCommand: Array<{ resource: string; words: string[] }> = []
+      const statements: Array<{ resource: string; words: string[] }> = []
       const parsed = yield* Effect.result(
         ShellParse.scan(invocation.command, invocation.shell, target.absolute, {
           home: target.machine === undefined ? undefined : null,
+          statements: (words, resource) => statements.push({ resource, words: [...words] }),
           files: (words, resource) => {
             named.push(...words)
             namedByCommand.push({ resource, words: [...words] })
           },
         }),
       )
+      const shared = Permission.invocation(context)
+      // A local `git` call is only for classification. A remote target never runs one, and a failed
+      // call makes the statement unclassifiable, which keeps the original action (the safer ask).
+      const runGit = (cwd: string, args: readonly string[]) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const handle = yield* target.environment.spawner.spawn(
+              // Classification must not run repo-configured helpers: `core.fsmonitor` can name a
+              // command, and this check happens before the permission decision.
+              ChildProcess.make(gitExecutable(), ["-c", "core.fsmonitor=false", "-C", cwd, ...args], {
+                extendEnv: true,
+                stdin: "ignore",
+              }),
+            )
+            const [stdout, exitCode] = yield* Effect.all(
+              [Stream.runCollect(handle.stdout), Stream.runDrain(handle.stderr).pipe(Effect.andThen(handle.exitCode))],
+              { concurrency: "unbounded" },
+            )
+            return { exitCode, stdout: Buffer.concat(Array.from(stdout)).toString("utf8") }
+          }),
+        ).pipe(Effect.catch(() => Effect.succeed({ exitCode: -1, stdout: "" })))
+      const classify = (command: { readonly words?: readonly string[] }) =>
+        ShellClassify.action({
+          words: command.words ?? [],
+          local: target.machine === undefined,
+          cwd: target.absolute,
+          resolve: (directory) => target.environment.path.resolve(target.absolute, directory),
+          git: runGit,
+        })
+      // Classify the parsed statements before the deny/assert passes. The request resource is the
+      // scanned command, so each shell request is matched to the statement that produced it.
+      const used = new Set<number>()
+      const commandFor = (resource: string) => {
+        const index = statements.findIndex((command, i) => !used.has(i) && command.resource === resource)
+        if (index === -1) return undefined
+        used.add(index)
+        return statements[index]
+      }
+      const classified = yield* Effect.forEach(
+        requests,
+        (request) =>
+          Effect.gen(function* () {
+            if (request.action !== "shell") return request
+            const command = commandFor(request.resources[0] ?? "")
+            if (!command) return request
+            const action = yield* classify(command)
+            return action === "shell" ? request : { ...request, action }
+          }),
+        { concurrency: 1 },
+      )
+      // Denies settle across the whole script before anything is staged, so a later `sudo` cannot
+      // leave an earlier `rm` card waiting for an answer that can never be spent. The original
+      // action is checked first: a shell deny still blocks `shell_push`, and a delete deny still
+      // blocks `delete_tracked`. `shell_read` is the deliberate exception: it is the scoped read
+      // path, so a sandbox's `shell gh *` deny must not turn a read into an ask.
+      yield* Effect.forEach(
+        classified,
+        (request, index) =>
+          permission.assertNotDenied({
+            ...request,
+            action: request.action === "shell_read" ? request.action : (requests[index]?.action ?? request.action),
+            ...shared,
+          }),
+        { discard: true },
+      )
+      yield* Effect.forEach(classified, (request) => permission.assert({ ...request, ...shared }), { discard: true })
       // A redirect is a file read or write, not just shell text. Assert it as one so a read-shaped
       // allow can never authorise `echo x > file`, and so secret and external-directory rules apply.
       const redirects = Result.isSuccess(parsed)
@@ -429,7 +487,9 @@ export const Plugin = {
       )
       const resource = (redirect: ShellScan.Redirect) => resolved.get(redirect)?.resource ?? redirect.word
       // Only a write leaves the project; a read of an external file is ordinary read access.
-      const writeRedirects = redirects.filter((redirect) => !deviceSink(redirect.word) && redirect.direction === "write")
+      const writeRedirects = redirects.filter(
+        (redirect) => !deviceSink(redirect.word) && redirect.direction === "write",
+      )
       const writeTargets = writeRedirects.flatMap((redirect) => {
         const value = resolved.get(redirect)
 
@@ -472,7 +532,41 @@ export const Plugin = {
         (word) => access.resolve({ path: word, base: target, kind: "file" }),
       )
       const deletes = [...new Set(deleteTargets.map((file) => file.resource))]
-      if (deletes.length > 0) yield* permission.assert({ action: "delete", resources: deletes, save: [], ...shared })
+      if (deletes.length > 0) {
+        // A delete deny is checked against the original action before any narrower allow is asserted.
+        yield* permission.assertNotDenied({ action: "delete", resources: deletes, save: [], ...shared })
+        const tracked: string[] = []
+        const untracked: string[] = []
+        if (target.machine !== undefined) {
+          untracked.push(...deletes)
+        } else {
+          const seen = new Set<string>()
+          for (const file of deleteTargets) {
+            if (seen.has(file.resource)) continue
+            seen.add(file.resource)
+            // `.tmp` is a scratch delete the live policy already allows; it stays `delete`, never tracked.
+            if (ShellClassify.scratch(file.resource)) {
+              untracked.push(file.resource)
+              continue
+            }
+            // Track only a file Git names exactly. A directory pathspec matches tracked contents, but
+            // deleting the directory would also remove anything untracked inside it.
+            const result = yield* runGit(target.absolute, ["ls-files", "--error-unmatch", "--", file.absolute])
+            const name = result.exitCode === 0 ? result.stdout.split("\n")[0]?.trimEnd() : undefined
+            if (name && target.environment.path.resolve(target.absolute, name) === file.absolute) {
+              tracked.push(file.resource)
+            } else {
+              untracked.push(file.resource)
+            }
+          }
+        }
+        // The tracked and untracked halves are separate decisions, so a mixed `rm` cannot hide the
+        // untracked ask behind the tracked allow.
+        if (tracked.length > 0)
+          yield* permission.assert({ action: "delete_tracked", resources: tracked, save: [], ...shared })
+        if (untracked.length > 0)
+          yield* permission.assert({ action: "delete", resources: untracked, save: [], ...shared })
+      }
       // Approval can outlive the directory, so validate immediately before spawning.
       const workdir = yield* Environment.typeFollowing(target.environment.files, target.absolute).pipe(
         Effect.catchTag("Environment.NotFound", () =>

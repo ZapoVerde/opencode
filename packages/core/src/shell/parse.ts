@@ -153,6 +153,8 @@ export interface Options {
   /** Observes the candidate file words of each statement, with the statement that named them, for
    *  callers that check path rules. The statement matters: `rm` is a delete, not a read. */
   readonly files?: (words: readonly string[], resource: string) => void
+  /** Observes each statement's full expanded words, for callers that classify the command. */
+  readonly statements?: (words: readonly string[], resource: string) => void
 }
 
 export function scan(
@@ -176,6 +178,7 @@ export function scan(
     for (const item of scanned.commands) {
       // Declarations are skipped as standalone permission resources, while nested substitutions remain.
       if (item.declaration) continue
+      options.statements?.(item.words, item.resource)
       options.files?.(fileWords(item.rawWords), item.resource)
       if (item.redirectPrefixEnd !== undefined) {
         const head = item.resource.slice(0, item.redirectPrefixEnd)

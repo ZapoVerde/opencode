@@ -71,6 +71,7 @@ import { disabledPersistentPtyLayer } from "./fixture/persistent-pty"
 import { fakeDaemon } from "./fixture/persistent-pty-daemon"
 import { tmpdir, tmpdirScoped, withTempDir } from "./fixture/tmpdir"
 import { tempGlobalLayer } from "./fixture/global"
+import { git, initGit } from "./fixture/git"
 import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
 import { permissionLayer, allowed } from "./lib/permission"
@@ -432,6 +433,21 @@ const withScanner = <A, E, R>(
     }),
   )
 
+// A real repository, with a tracked commit and optionally a local bare remote, so the classifier's
+// `git ls-files` and `symbolic-ref` see the same tree a person's checkout would.
+const initTestRepo = (directory: string, branch: string, remote?: string) =>
+  Effect.promise(async () => {
+    await initGit(directory, "-b", branch)
+    await fs.writeFile(path.join(directory, "tracked.txt"), "x")
+    await git(directory, "add", "tracked.txt")
+    await git(directory, "commit", "-m", "one")
+    if (remote) {
+      await fs.mkdir(remote, { recursive: true })
+      await git(remote, "init", "--bare")
+      await git(directory, "remote", "add", "origin", remote)
+    }
+  })
+
 // The timeout catches a hung permission flow, not slowness: PowerShell commands on loaded Windows runners have exceeded 5s.
 const runPermissionCommand = (
   registry: Interface,
@@ -758,12 +774,9 @@ describe("ShellTool scanner permissions", () => {
           }),
         )
         const marker = path.join(fixture.active, "marker")
-        const result = yield* runPermissionCommand(
-          registry,
-          "printf a > ordinary.txt; printf b > .env",
-          marker,
-          ["once"],
-        )
+        const result = yield* runPermissionCommand(registry, "printf a > ordinary.txt; printf b > .env", marker, [
+          "once",
+        ])
         expect(result.requests).toMatchObject([{ action: "edit", resources: [".env"] }])
       }),
     ))
@@ -798,6 +811,264 @@ describe("ShellTool scanner permissions", () => {
       }),
     ))
 
+  test("deleting a tracked file is delete_tracked and asks nothing", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        yield* initTestRepo(fixture.active, "feature")
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "delete", resource: "*", effect: "ask" },
+            ]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const result = yield* runPermissionCommand(registry, "rm -f tracked.txt", marker, [])
+        expect(result.requests).toEqual([])
+        expect(result.exit).toMatchObject({ _tag: "Success", value: { status: "completed" } })
+        expect(yield* Effect.promise(() => Bun.file(path.join(fixture.active, "tracked.txt")).exists())).toBe(false)
+      }),
+    ))
+
+  test("deleting an untracked file still asks as delete", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        yield* initTestRepo(fixture.active, "feature")
+        yield* Effect.promise(() => fs.writeFile(path.join(fixture.active, "untracked.txt"), "x"))
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "delete", resource: "*", effect: "ask" },
+            ]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const result = yield* runPermissionCommand(registry, "rm -f untracked.txt", marker, ["once"])
+        expect(result.requests).toMatchObject([{ action: "delete", resources: ["untracked.txt"] }])
+        expect(yield* Effect.promise(() => Bun.file(path.join(fixture.active, "untracked.txt")).exists())).toBe(false)
+      }),
+    ))
+
+  test("deleting a tracked .tmp file stays delete and is allowed by the live-style rule", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        yield* initTestRepo(fixture.active, "feature")
+        yield* Effect.promise(async () => {
+          await fs.writeFile(path.join(fixture.active, "scratch.tmp"), "x")
+          await git(fixture.active, "add", "scratch.tmp")
+          await git(fixture.active, "commit", "-m", "scratch")
+        })
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "delete", resource: "*", effect: "ask" },
+              { action: "delete", resource: "*.tmp", effect: "allow" },
+              // A tracked scratch path must not become delete_tracked: this deny would then block it.
+              { action: "delete_tracked", resource: "*", effect: "deny" },
+            ]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const result = yield* runPermissionCommand(registry, "rm -f scratch.tmp", marker, [])
+        expect(result.requests).toEqual([])
+        expect(result.exit).toMatchObject({ _tag: "Success", value: { status: "completed" } })
+        expect(yield* Effect.promise(() => Bun.file(path.join(fixture.active, "scratch.tmp")).exists())).toBe(false)
+      }),
+    ))
+
+  test("a mixed tracked and untracked delete allows the tracked half and asks for the untracked one", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        yield* initTestRepo(fixture.active, "feature")
+        yield* Effect.promise(() => fs.writeFile(path.join(fixture.active, "untracked.txt"), "x"))
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "delete", resource: "*", effect: "ask" },
+            ]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const result = yield* runPermissionCommand(registry, "rm -f tracked.txt untracked.txt", marker, ["once"])
+        expect(result.requests).toMatchObject([{ action: "delete", resources: ["untracked.txt"] }])
+        expect(yield* Effect.promise(() => Bun.file(path.join(fixture.active, "tracked.txt")).exists())).toBe(false)
+        expect(yield* Effect.promise(() => Bun.file(path.join(fixture.active, "untracked.txt")).exists())).toBe(false)
+      }),
+    ))
+
+  test("a delete deny blocks delete_tracked", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        yield* initTestRepo(fixture.active, "feature")
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "delete", resource: "tracked.txt", effect: "deny" },
+            ]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const result = yield* runPermissionCommand(registry, "rm -f tracked.txt", marker, [])
+        expect(result.requests).toEqual([])
+        expect(result.exit).toMatchObject({
+          _tag: "Success",
+          value: { status: "error", error: { message: expect.stringContaining("Permission denied: delete") } },
+        })
+        expect(yield* Effect.promise(() => Bun.file(path.join(fixture.active, "tracked.txt")).exists())).toBe(true)
+      }),
+    ))
+
+  test("a feature push is shell_push and asks nothing", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const remote = path.join(fixture.outside, "remote.git")
+        yield* initTestRepo(fixture.active, "feature", remote)
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "shell", resource: "git push *", effect: "ask" },
+            ]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const result = yield* runPermissionCommand(registry, "git push origin feature", marker, [])
+        expect(result.requests).toEqual([])
+        expect(result.exit).toMatchObject({ _tag: "Success", value: { status: "completed", metadata: { exit: 0 } } })
+      }),
+    ))
+
+  test("a main push stays shell and asks", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const remote = path.join(fixture.outside, "remote.git")
+        yield* initTestRepo(fixture.active, "main", remote)
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "shell", resource: "git push *", effect: "ask" },
+            ]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const result = yield* runPermissionCommand(registry, "git push origin main", marker, ["once"])
+        expect(result.requests).toMatchObject([{ action: "shell", resources: ["git push origin main"] }])
+      }),
+    ))
+
+  test("a force push stays shell", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const remote = path.join(fixture.outside, "remote.git")
+        yield* initTestRepo(fixture.active, "feature", remote)
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "shell", resource: "git push *--force*", effect: "ask" },
+            ]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const result = yield* runPermissionCommand(registry, "git push --force origin feature", marker, ["once"])
+        expect(result.requests).toMatchObject([{ action: "shell", resources: ["git push --force origin feature"] }])
+      }),
+    ))
+
+  test("--delete and --mirror stay shell and the policy denies them", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const remote = path.join(fixture.outside, "remote.git")
+        yield* initTestRepo(fixture.active, "feature", remote)
+        const agents = yield* Agent.Service
+        for (const command of ["git push --delete origin feature", "git push --mirror origin"]) {
+          yield* agents.transform((editor) =>
+            editor.update(toolIdentity.agent, (agent) => {
+              agent.permissions = [
+                { action: "*", resource: "*", effect: "allow" },
+                { action: "shell", resource: command, effect: "deny" },
+              ]
+            }),
+          )
+          const marker = path.join(fixture.active, "marker")
+          const result = yield* runPermissionCommand(registry, command, marker, [])
+          expect(result.requests).toEqual([])
+          expect(result.exit).toMatchObject({
+            _tag: "Success",
+            value: { status: "error", error: { message: expect.stringContaining("Permission denied: shell") } },
+          })
+        }
+      }),
+    ))
+
+  test("a shell push deny blocks shell_push", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const remote = path.join(fixture.outside, "remote.git")
+        yield* initTestRepo(fixture.active, "feature", remote)
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "shell", resource: "git push *", effect: "deny" },
+            ]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const result = yield* runPermissionCommand(registry, "git push origin feature", marker, [])
+        expect(result.requests).toEqual([])
+        expect(result.exit).toMatchObject({
+          _tag: "Success",
+          value: { status: "error", error: { message: expect.stringContaining("Permission denied: shell") } },
+        })
+      }),
+    ))
+
+  test("gh reads are shell_read even under a shell gh deny, while mutations stay shell", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "shell", resource: "gh *", effect: "deny" },
+            ]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        for (const command of ["gh auth status", "gh api -X GET repos/openai/opencode"]) {
+          const result = yield* runPermissionCommand(registry, command, marker, [])
+          expect({ command, requests: result.requests }).toEqual({ command, requests: [] })
+          // Not a permission denial: the command itself ran (its own exit code does not matter here).
+          expect(result.exit).toMatchObject({ _tag: "Success", value: { status: "completed" } })
+        }
+        for (const command of ["gh api -X POST repos/openai/opencode/issues", "gh pr merge 12"]) {
+          const result = yield* runPermissionCommand(registry, command, marker, [])
+          expect({ command, requests: result.requests }).toEqual({ command, requests: [] })
+          expect(result.exit).toMatchObject({
+            _tag: "Success",
+            value: { status: "error", error: { message: expect.stringContaining("Permission denied: shell") } },
+          })
+        }
+      }),
+    ))
+
   test("a directory change into a secret directory asks for read approval", () =>
     withScanner((registry, fixture) =>
       Effect.gen(function* () {
@@ -808,9 +1079,7 @@ describe("ShellTool scanner permissions", () => {
         const marker = path.join(fixture.active, "marker")
         const result = yield* runPermissionCommand(registry, "cd .secrets && printf ok", marker, ["once"])
 
-        expect(result.requests).toMatchObject([
-          { action: "read", resources: [".secrets", ".secrets/*"] },
-        ])
+        expect(result.requests).toMatchObject([{ action: "read", resources: [".secrets", ".secrets/*"] }])
         expect(result.exit).toMatchObject({ _tag: "Success", value: { status: "completed" } })
       }),
     ))
