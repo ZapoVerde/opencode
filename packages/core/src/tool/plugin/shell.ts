@@ -423,7 +423,17 @@ export const Plugin = {
             )
             return { exitCode, stdout: Buffer.concat(Array.from(stdout)).toString("utf8") }
           }),
-        ).pipe(Effect.catch(() => Effect.succeed({ exitCode: -1, stdout: "" })))
+        ).pipe(
+          Effect.catch((error) =>
+            Effect.sync(() => {
+              console.error(
+                "shell-classify: git probe failed",
+                JSON.stringify({ cwd, args }),
+                error instanceof Error ? error.message : String(error),
+              )
+            }).pipe(Effect.andThen(Effect.succeed({ exitCode: -1, stdout: "" }))),
+          ),
+        )
       const classify = (command: { readonly words?: readonly string[] }) =>
         ShellClassify.action({
           words: command.words ?? [],
