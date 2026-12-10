@@ -8,7 +8,6 @@ import type { Shell as ShellSchema } from "@opencode/schema/shell"
 import { Tool } from "@opencode/schema/tool"
 import path from "path"
 import { Clock, Deferred, Effect, Exit, Fiber, Option, Result, Schema, Stream, Struct } from "effect"
-import { ChildProcess } from "effect/process"
 import { Agent } from "../../agent.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -407,33 +406,29 @@ export const Plugin = {
       // A local `git` call is only for classification. A remote target never runs one, and a failed
       // call makes the statement unclassifiable, which keeps the original action (the safer ask).
       const runGit = (cwd: string, args: readonly string[]) =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const handle = yield* target.environment.spawner.spawn(
-              // Classification must not run repo-configured helpers: `core.fsmonitor` can name a
-              // command, and this check happens before the permission decision.
-              ChildProcess.make(gitExecutable(), ["-c", "core.fsmonitor=false", "-C", cwd, ...args], {
-                extendEnv: true,
-                stdin: "ignore",
-              }),
+        Effect.promise(async () => {
+          try {
+            // A direct local spawn: the shell's own git works, while the effect spawner used by the
+            // command path did not resolve this classifier subprocess on the live server.
+            // Classification must not run repo-configured helpers: `core.fsmonitor` can name a
+            // command, and this check happens before the permission decision.
+            const handle = Bun.spawn([gitExecutable(), "-c", "core.fsmonitor=false", "-C", cwd, ...args], {
+              stdout: "pipe",
+              stderr: "ignore",
+              stdin: "ignore",
+              env: process.env,
+            })
+            const [stdout, exitCode] = await Promise.all([new Response(handle.stdout).text(), handle.exited])
+            return { exitCode, stdout }
+          } catch (error) {
+            console.error(
+              "shell-classify: git probe failed",
+              JSON.stringify({ cwd, args }),
+              error instanceof Error ? error.message : String(error),
             )
-            const [stdout, exitCode] = yield* Effect.all(
-              [Stream.runCollect(handle.stdout), Stream.runDrain(handle.stderr).pipe(Effect.andThen(handle.exitCode))],
-              { concurrency: "unbounded" },
-            )
-            return { exitCode, stdout: Buffer.concat(Array.from(stdout)).toString("utf8") }
-          }),
-        ).pipe(
-          Effect.catch((error) =>
-            Effect.sync(() => {
-              console.error(
-                "shell-classify: git probe failed",
-                JSON.stringify({ cwd, args }),
-                error instanceof Error ? error.message : String(error),
-              )
-            }).pipe(Effect.andThen(Effect.succeed({ exitCode: -1, stdout: "" }))),
-          ),
-        )
+            return { exitCode: -1, stdout: "" }
+          }
+        })
       const classify = (command: { readonly words?: readonly string[] }) =>
         ShellClassify.action({
           words: command.words ?? [],
