@@ -25,6 +25,7 @@ export const info = Skill.Info.make({
     "- Key commands go to the page, never to the app's shortcuts or menu.",
     "- Pointer and keyboard input must target a verifiable web or preview document, not extension UI over the page or a focused extension frame.",
     "- Every page operation takes an explicit `tabID` from `tools.browser.tabs.open` or `tools.browser.tabs.list`. Focus only chooses what the user sees; it never picks a target for you.",
+    '- `tabs.open` and `navigate` take a `purpose`: one short sentence in the user\'s terms saying why the page is opening. It is shown to them in a "Browsing <site>" strip while the turn runs, so write it for them, not for yourself.',
     "- Pages load through the connected server's network. `localhost:3000` is the dev server on the machine that runs OpenCode, which may not be the user's computer.",
     "- `snapshot` returns the accessibility tree (interactive:true for controls only). Use its refs with click, fill, select, check, hover, drag or evaluate. A find or scoped snapshot adds refs without invalidating earlier ones. Refs belong to one tab and expire when its document changes; removed elements are stale.",
     '- `evaluate({ tabID, script })` runs JavaScript in the page. The script can be an expression (`document.title`) or statements with `return` and `await` (`const r = await fetch("/api"); return r.status`).',

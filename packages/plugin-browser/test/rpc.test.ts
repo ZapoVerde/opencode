@@ -28,6 +28,23 @@ test("browser input bounds and optional fields survive the wire", () => {
   expect(() => decode({ type: "network.list", tabID, resourceType: "imaginary" })).toThrow()
 })
 
+test("opening a site accepts the agent's purpose, and does not require it", () => {
+  const decode = Schema.decodeUnknownSync(Browser.Action)
+  expect(decode({ type: "tabs.open", url: "https://example.com/", purpose: "check your open pull requests" })).toEqual({
+    type: "tabs.open",
+    url: "https://example.com/",
+    purpose: "check your open pull requests",
+  })
+  expect(decode({ type: "tabs.open", url: "https://example.com/" })).toEqual({
+    type: "tabs.open",
+    url: "https://example.com/",
+  })
+  expect(
+    decode({ type: "navigate", tabID, url: "https://example.com/docs", purpose: "read the API docs" }),
+  ).toMatchObject({ purpose: "read the API docs" })
+  expect(() => decode({ type: "tabs.open", url: "https://example.com/", purpose: "x".repeat(301) })).toThrow()
+})
+
 test("an unknown parameter fails with the operation's valid parameters", () => {
   const input = (name: string) => Browser.Operations.find((operation) => operation.name === name)!.input
   const issues = (name: string, value: unknown) =>

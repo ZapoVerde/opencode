@@ -284,6 +284,16 @@ const focus = optional(
       "For a web address. Default true: opens the browser if it is closed and selects the new tab, as the person's settings allow. Pass false only when the person asked for the tab to stay in the background; it then waits until they select it. A workspace file is always shown to the person.",
   }),
 )
+/**
+ * The agent's own sentence about why it is opening a page. Nothing checks it; it travels with the call so the person
+ * can see the intent in the conversation, and so a Stop has something to read back to them.
+ */
+const purpose = optional(
+  Schema.String.check(Schema.isMaxLength(300)).annotate({
+    description:
+      "One sentence, in the person's terms, saying why this page is being opened. It is shown with the call in the conversation; approval is not asked.",
+  }),
+)
 const FileTab = Schema.Struct({
   ...Tab.fields,
   path: optional(short.annotate({ description: "The workspace file this tab shows, when the call passed path." })),
@@ -299,9 +309,9 @@ export const Operations = [
   operation(
     "tabs.open",
     'Open a tab on a web address (url), or show a workspace file to the user (path). Pass one of them, or neither for about:blank. A web address loads over the connected server\'s network; localhost reaches that server. A web page opens in the browser, which opens if it is closed, and becomes the selected tab: pass focus: false only when the user asked for it to stay in the background. Use path to present an artifact, result or output for the user to view. An HTML page opens in a tab, even off screen, and opening the same file again reloads that tab; keep its assets in its own folder or subfolders, because hidden and secret files cannot load. Any other file opens in the file panel instead, for display only while the session is on screen, and returns { path, shown: "file" } without a tab: images and screenshots (PNG, JPEG, GIF, WebP, charts, plots, photos), SVG, audio, video (MP4, WebM), PDF documents, Markdown, Mermaid diagrams, CSV and TSV tables, and fonts render as media previews; text and code show source. A missing file, a folder or a path outside the workspace fails.',
-    { url: webAddress, focus },
+    { url: webAddress, focus, purpose },
     Schema.Union([FileTab, Schema.Struct({ path: short, shown: Schema.Literal("file") })]),
-    { url: webAddress, path: workspaceFile, focus },
+    { url: webAddress, path: workspaceFile, focus, purpose },
   ),
   operation(
     "tabs.focus",
@@ -318,9 +328,9 @@ export const Operations = [
   operation(
     "navigate",
     "Navigate this tab to a web address (url) or an HTML workspace file (path), and wait for the document load. Pass exactly one of them. Element refs expire. A workspace file is shown to the person, as with tabs.open({ path }). A file that is not HTML fails: open it with tabs.open({ path }).",
-    { ...tab, url: short },
+    { ...tab, url: short, purpose },
     FileTab,
-    { ...tab, url: webAddress, path: workspaceFile },
+    { ...tab, url: webAddress, path: workspaceFile, purpose },
   ),
   operation("back", "Go back in this tab and wait for loading to finish. Does not change the focused tab.", tab, Tab),
   operation("forward", "Go forward in this tab and wait for loading to finish.", tab, Tab),
